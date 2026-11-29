@@ -35,10 +35,10 @@
   const PULSOS_PREAMBULO = 2;
   const PULSOS_FIN = 2;
   const PULSO_DEFECTO_MS = 500;
-  const DURACION_ACK_MS = 400;          // Flash blanco a pantalla completa ACK del Receptor (400 ms)
-  const TIEMPO_GUARDA_POST_ACK_MS = 460;// Guarda tras recibir ACK para que termine el flash de 400 ms
+  const DURACION_ACK_MS = 450;          // Flash blanco a pantalla completa (#flash-ack) durante 450 ms
+  const TIEMPO_GUARDA_POST_ACK_MS = 520;// Guarda tras recibir ACK para que termine el flash de 450 ms
   const TIMEOUT_ACK_MS = 1500;          // Espera máxima antes de retransmitir en ARQ
-  const SENSIBILIDAD_ACK_DEFECTO = 12;  // Salto de brillo por defecto (umbral = brilloBase + 12)
+  const SENSIBILIDAD_ACK_DEFECTO = 4;   // Salto fino por defecto (umbral = brilloBase + 4, ideal a 40-50 cm)
   const FOTOGRAMAS_ESTABILIDAD = 2;     // 2 fotogramas iguales seguidos evitan rolling shutter
   const MARGEN_REENVIO_ACK_MS = 150;
   const MAX_RETRANSMISIONES = 12;
@@ -199,7 +199,7 @@
 
       this.tiempoPulsoMs = PULSO_DEFECTO_MS;
       this.timeoutAckMs = TIMEOUT_ACK_MS;
-      this.sensibilidadAck = SENSIBILIDAD_ACK_DEFECTO; // Rango configurable: 5 a 50 (defecto 12)
+      this.sensibilidadAck = SENSIBILIDAD_ACK_DEFECTO; // Rango configurable: 2 a 30 (defecto +4)
       this.modoSimplex = true;
 
       // Banderas explícitas de control (se resetean siempre en reiniciarEstadoEmisor)
@@ -240,9 +240,9 @@
       this.timeoutAckMs = ms;
     }
 
-    /** Ajusta la sensibilidad del detector ACK (5 a 50, por defecto 12). */
+    /** Ajusta la sensibilidad del detector ACK (2 a 30, por defecto +4). */
     establecerSensibilidadAck(valor) {
-      this.sensibilidadAck = Math.max(5, Math.min(50, Number(valor) || SENSIBILIDAD_ACK_DEFECTO));
+      this.sensibilidadAck = Math.max(2, Math.min(30, Number(valor) || SENSIBILIDAD_ACK_DEFECTO));
     }
 
     establecerModoSimplex(activado) {

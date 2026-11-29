@@ -7,6 +7,9 @@
   <link rel="stylesheet" href="style.css" />
 </head>
 <body data-rol="ambos">
+  <!-- FLASH VISUAL ACK A PANTALLA COMPLETA (450 ms, fondo #FFFFFF y texto #000000) -->
+  <div id="flash-ack" aria-live="polite" hidden>ACK</div>
+
   <!-- SELECTOR DE ROL SUPERIOR + MODO SIMPLEX/ACK (siempre visible en Emisor y Receptor) -->
   <nav id="selector-rol" aria-label="Selector de rol y protocolo">
     <button type="button" data-rol="emisor" aria-pressed="false">Modo Emisor</button>
@@ -28,12 +31,12 @@
       <!-- Mini-monitor de cámara del Emisor + Sensibilidad ACK (visible en modo Con ACK) -->
       <aside id="monitor-ack" aria-label="Monitor de cámara y sensibilidad ACK" hidden>
         <video id="video-emisor-ack" autoplay playsinline muted></video>
-        <output id="texto-brillo-ack">Brillo: 0 / Umbral: 12</output>
-        <meter id="barra-brillo-ack" min="0" max="255" value="0" high="12" optimum="220"></meter>
+        <output id="texto-brillo-ack">Brillo: 0 / Umbral: 4</output>
+        <meter id="barra-brillo-ack" min="0" max="255" value="0" high="4" optimum="220"></meter>
         <label for="deslizador-sensibilidad-ack">
           <span>Sensibilidad ACK</span>
-          <input type="range" id="deslizador-sensibilidad-ack" min="5" max="50" step="1" value="12" />
-          <output id="valor-sensibilidad-ack">+12</output>
+          <input type="range" id="deslizador-sensibilidad-ack" min="2" max="30" step="1" value="4" />
+          <output id="valor-sensibilidad-ack">+4</output>
         </label>
       </aside>
 
@@ -55,10 +58,11 @@
       </form>
     </section>
 
-    <!-- BLOQUE RECEPTOR: estado diagnóstico, espejo, CSV, webcam + canvas, 3 sliders, texto y métricas -->
+    <!-- BLOQUE RECEPTOR: estado diagnóstico, espejo, prueba ACK, CSV, webcam + canvas, 3 sliders, texto y métricas -->
     <section id="receptor" aria-label="Receptor óptico">
       <h2>Receptor</h2>
       <button type="button" id="boton-espejo" aria-pressed="false">Voltear cámara (Espejo)</button>
+      <button type="button" id="boton-probar-ack">Probar Flash ACK</button>
       <button type="button" id="boton-csv">Descargar CSV</button>
       <output id="estado-receptor" data-estado="reposo">Esperando Preámbulo...</output>
 

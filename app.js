@@ -22,6 +22,7 @@
   // ==========================================================================
   // 1. REFERENCIAS A LOS ELEMENTOS DEL DOM
   // ==========================================================================
+  const flashAck = document.getElementById("flash-ack");
   const botonesRol = document.querySelectorAll("#selector-rol button");
 
   // Emisor y su mini-monitor de brillo ACK
@@ -44,6 +45,7 @@
 
   // Receptor
   const botonEspejo = document.getElementById("boton-espejo");
+  const botonProbarAck = document.getElementById("boton-probar-ack");
   const botonCsv = document.getElementById("boton-csv");
   const estadoReceptor = document.getElementById("estado-receptor");
   const visorCamara = document.getElementById("visor-camara");
@@ -253,13 +255,14 @@
     estadoReceptor.dataset.estado = tipoEstado || "reposo";
   }
 
+  /** Muestra el contenedor explícito `#flash-ack` (#FFFFFF / #000000) durante 450 ms. */
   function mostrarDestelloAck(duracionMs) {
     if (temporizadorAckVisual !== null) {
       clearTimeout(temporizadorAckVisual);
     }
-    document.body.classList.add("ack-activo");
+    flashAck.hidden = false;
     temporizadorAckVisual = setTimeout(function () {
-      document.body.classList.remove("ack-activo");
+      flashAck.hidden = true;
       temporizadorAckVisual = null;
     }, duracionMs || CapaEnlace.DURACION_ACK_MS);
   }
@@ -632,7 +635,7 @@
   // Deslizador de tamaño de matriz (150px a 85vh)
   deslizadorTamanoMatriz.addEventListener("input", actualizarTamanoMatriz);
 
-  // Deslizador de Sensibilidad ACK (5 a 50, por defecto +12: umbral = brilloBase + valor)
+  // Deslizador de Sensibilidad ACK (2 a 30, por defecto +4: umbral = brilloBase + valor)
   deslizadorSensibilidadAck.addEventListener("input", function () {
     const sensibilidad = Number(deslizadorSensibilidadAck.value);
     valorSensibilidadAck.textContent = `+${sensibilidad}`;
@@ -668,6 +671,12 @@
     espejoActivo = !espejoActivo;
     visorCamara.classList.toggle("espejo", espejoActivo);
     botonEspejo.setAttribute("aria-pressed", String(espejoActivo));
+  });
+
+  // Botón manual "Probar Flash ACK": dispara el flash blanco de 450 ms sin transmitir
+  botonProbarAck.addEventListener("click", function () {
+    actualizarEstadoReceptor("ack", "Probando Flash ACK (450 ms)...");
+    mostrarDestelloAck(CapaEnlace.DURACION_ACK_MS);
   });
 
   deslizadorTamanoRejilla.addEventListener("input", function () {
