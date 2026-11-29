@@ -8,7 +8,7 @@
 </head>
 <body>
   <main>
-    <!-- BLOQUE EMISOR: matriz óptica 4x4, texto, envío, pulso (ms) y estado -->
+    <!-- BLOQUE EMISOR: matriz óptica 4x4 (1 byte/trama), texto, envío, pulso (ms), Simplex y estado -->
     <section id="emisor" aria-label="Emisor óptico">
       <h1>Emisor</h1>
       <output id="estado-emisor" data-estado="reposo">REPOSO</output>
@@ -19,11 +19,17 @@
         <span id="valor-pulso">300 ms</span>
         <input type="range" id="deslizador-pulso" min="150" max="1000" step="10" value="300" />
       </label>
+      <label for="modo-simplex">
+        <input type="checkbox" id="modo-simplex" checked />
+        <span>Simplex (sin ACK)</span>
+      </label>
     </section>
 
-    <!-- BLOQUE RECEPTOR: webcam + canvas superpuesto, texto recibido, 3 métricas y CSV -->
+    <!-- BLOQUE RECEPTOR: botón Espejo, webcam + canvas superpuesto, texto, 3 métricas y CSV -->
     <section id="receptor" aria-label="Receptor óptico">
       <h2>Receptor</h2>
+      <button type="button" id="boton-espejo" aria-pressed="false">Voltear cámara (Espejo)</button>
+      <button type="button" id="boton-csv">Descargar CSV</button>
       <figure id="visor-camara" title="Haz clic para activar la webcam">
         <video id="video-webcam" autoplay playsinline muted></video>
         <canvas id="canvas-receptor" width="640" height="480"></canvas>
@@ -37,7 +43,6 @@
         <dt>Reenvíos</dt>
         <dd id="metrica-reenvios">0</dd>
       </dl>
-      <button type="button" id="boton-csv">Descargar CSV</button>
     </section>
   </main>
 

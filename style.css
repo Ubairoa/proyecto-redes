@@ -2,13 +2,10 @@
    ARCHIVO: style.css
    ESTILO VISUAL: INSTRUMENTACIÓN ÓPTICA DE LABORATORIO (MODO OSCURO PURO)
 
-   PRINCIPIOS DE DISEÑO:
-   - Estética minimalista de alta precisión (tipografía geométrica + tabular-nums,
-     bordes capilares de 1px, simetría estricta en 4 filas sin <div> extra).
-   - REGLA FÍSICA LI-FI INVIOLABLE:
-     * Fondo general negro puro (#000000) para anular reflejos en el aula.
-     * Las 16 celdas de la matriz 4x4 conservan estrictamente Blanco puro
-       (#FFFFFF) y Negro puro (#000000) sin sombras, degradados ni filtros.
+   REGLA FÍSICA LI-FI INVIOLABLE:
+   - Fondo general negro puro (#000000) para evitar reflejos.
+   - Las 16 celdas de la matriz 4x4 conservan estrictamente Blanco puro
+     (#FFFFFF) y Negro puro (#000000) sin sombras, degradados ni filtros.
    ============================================================================ */
 
 :root {
@@ -16,12 +13,11 @@
   --superficie-panel: #070709;
   --superficie-control: #0d0d10;
   --borde-capilar: rgba(255, 255, 255, 0.1);
-  --borde-fuerte: rgba(255, 255, 255, 0.22);
+  --borde-fuerte: rgba(255, 255, 255, 0.24);
   --texto-primario: #f5f5f7;
   --texto-secundario: #86868b;
   --texto-apagado: #52525b;
 
-  /* Acentos semánticos de instrumentación */
   --acento-envio: #38bdf8;
   --acento-ack: #0a84ff;
   --acento-alerta: #ff9f0a;
@@ -35,7 +31,6 @@
   --radio-control: 10px;
 }
 
-/* Reinicio limpio */
 *,
 *::before,
 *::after {
@@ -62,8 +57,7 @@ body {
 }
 
 /* ============================================================================
-   DESTELLO VISUAL ACK (400 ms) EN CSS PURO — CERO NODOS EXTRA EN HTML
-   Cuadrado grande blanco puro (#FFFFFF) centrado en la pantalla del Receptor.
+   DESTELLO VISUAL ACK (400 ms) EN CSS PURO (MODO STOP-AND-WAIT ARQ)
    ============================================================================ */
 body.ack-activo::before {
   content: "";
@@ -91,7 +85,7 @@ body.ack-activo::after {
    CHASIS PRINCIPAL: DOS MÓDULOS SIMÉTRICOS (EMISOR | RECEPTOR)
    ============================================================================ */
 main {
-  width: min(100%, 1140px);
+  width: min(100%, 1160px);
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 20px;
@@ -107,7 +101,6 @@ section {
   gap: 16px;
 }
 
-/* Tipografía de cabecera de instrumento */
 h1,
 h2 {
   font-size: 0.78rem;
@@ -119,7 +112,7 @@ h2 {
 }
 
 /* ============================================================================
-   BLOQUE EMISOR — REJILLA INTERNA DE 4 FILAS SIN <div> DECORATIVOS
+   BLOQUE EMISOR — REJILLA LIMPIA SIN <div> DECORATIVOS
    ============================================================================ */
 #emisor {
   grid-template-columns: 1fr auto;
@@ -128,14 +121,13 @@ h2 {
     "titulo  estado"
     "matriz  matriz"
     "entrada enviar"
-    "pulso   pulso";
+    "pulso   simplex";
 }
 
 #emisor h1 {
   grid-area: titulo;
 }
 
-/* Etiqueta corta de estado con indicador LED de precisión */
 #estado-emisor {
   grid-area: estado;
   justify-self: end;
@@ -150,10 +142,10 @@ h2 {
   font-family: var(--fuente-mono);
   font-size: 0.72rem;
   font-weight: 600;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
+  letter-spacing: 0.06em;
   font-variant-numeric: tabular-nums;
   color: var(--texto-primario);
+  white-space: nowrap;
 }
 
 #estado-emisor::before {
@@ -162,10 +154,11 @@ h2 {
   height: 7px;
   border-radius: 50%;
   background-color: var(--texto-apagado);
+  flex-shrink: 0;
 }
 
 #estado-emisor[data-estado="enviando"] {
-  border-color: rgba(56, 189, 248, 0.4);
+  border-color: rgba(56, 189, 248, 0.45);
   color: var(--acento-envio);
 }
 #estado-emisor[data-estado="enviando"]::before {
@@ -198,7 +191,6 @@ h2 {
 
 /* ============================================================================
    MATRIZ ÓPTICA 4x4 — ZONA FÍSICA ESTRICTA (#FFFFFF y #000000 PUROS)
-   Sin sombras interiores, sin degradados, sin filtros y sin transiciones.
    ============================================================================ */
 #matriz-emisor {
   grid-area: matriz;
@@ -232,7 +224,7 @@ h2 {
   background-color: #ffffff;
 }
 
-/* Campo de texto y botón Enviar */
+/* Entrada de texto y botón Enviar */
 #entrada-mensaje {
   grid-area: entrada;
   width: 100%;
@@ -271,7 +263,6 @@ h2 {
   font-family: var(--fuente-sans);
   font-size: 0.88rem;
   font-weight: 600;
-  letter-spacing: 0.01em;
   cursor: pointer;
   transition: background-color 0.15s ease, transform 0.1s ease;
 }
@@ -285,18 +276,19 @@ h2 {
 }
 
 #boton-enviar:focus-visible,
+#boton-espejo:focus-visible,
 #boton-csv:focus-visible {
   outline: 2px solid var(--acento-envio);
   outline-offset: 2px;
 }
 
-/* Control deslizante de pulso (ms) */
+/* Control deslizante de velocidad (ms) */
 label[for="deslizador-pulso"] {
   grid-area: pulso;
   display: grid;
   grid-template-columns: auto 1fr;
   align-items: center;
-  gap: 14px;
+  gap: 12px;
   min-height: 54px;
   padding: 0 14px;
   background-color: var(--superficie-control);
@@ -306,11 +298,11 @@ label[for="deslizador-pulso"] {
 
 #valor-pulso {
   font-family: var(--fuente-mono);
-  font-size: 0.84rem;
+  font-size: 0.82rem;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   color: var(--texto-primario);
-  min-width: 64px;
+  min-width: 60px;
 }
 
 #deslizador-pulso {
@@ -318,7 +310,7 @@ label[for="deslizador-pulso"] {
   appearance: none;
   width: 100%;
   height: 2px;
-  background-color: rgba(255, 255, 255, 0.2);
+  background-color: rgba(255, 255, 255, 0.22);
   border-radius: 999px;
   cursor: pointer;
 }
@@ -332,11 +324,6 @@ label[for="deslizador-pulso"] {
   background-color: #ffffff;
   border: 2px solid #000000;
   box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.55);
-  transition: transform 0.12s ease;
-}
-
-#deslizador-pulso::-webkit-slider-thumb:hover {
-  transform: scale(1.15);
 }
 
 #deslizador-pulso::-moz-range-thumb {
@@ -348,27 +335,51 @@ label[for="deslizador-pulso"] {
   box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.55);
 }
 
+/* Selector compacto Modo Simplex (sin ACK) */
+label[for="modo-simplex"] {
+  grid-area: simplex;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 54px;
+  padding: 0 14px;
+  background-color: var(--superficie-control);
+  border: 1px solid var(--borde-capilar);
+  border-radius: var(--radio-control);
+  font-family: var(--fuente-mono);
+  font-size: 0.75rem;
+  color: var(--texto-primario);
+  cursor: pointer;
+  white-space: nowrap;
+  user-select: none;
+}
+
+#modo-simplex {
+  width: 15px;
+  height: 15px;
+  accent-color: var(--acento-envio);
+  cursor: pointer;
+}
+
 /* ============================================================================
-   BLOQUE RECEPTOR — REJILLA SIMÉTRICA DE 4 FILAS SIN <div> DECORATIVOS
+   BLOQUE RECEPTOR — REJILLA SIMÉTRICA SIN <div> DECORATIVOS
    ============================================================================ */
 #receptor {
-  grid-template-columns: 1fr auto;
+  grid-template-columns: 1fr auto auto;
   grid-template-rows: auto 1fr auto auto;
   grid-template-areas:
-    "titulo   csv"
-    "visor    visor"
-    "recibido recibido"
-    "metricas metricas";
+    "titulo   espejo   csv"
+    "visor    visor    visor"
+    "recibido recibido recibido"
+    "metricas metricas metricas";
 }
 
 #receptor h2 {
   grid-area: titulo;
 }
 
-/* Botón discreto de exportación CSV en la cabecera del Receptor */
+#boton-espejo,
 #boton-csv {
-  grid-area: csv;
-  justify-self: end;
   align-self: center;
   height: 30px;
   padding: 0 12px;
@@ -379,11 +390,27 @@ label[for="deslizador-pulso"] {
   font-family: var(--fuente-mono);
   font-size: 0.72rem;
   font-weight: 500;
-  letter-spacing: 0.04em;
+  letter-spacing: 0.03em;
   cursor: pointer;
-  transition: border-color 0.15s ease, background-color 0.15s ease;
+  white-space: nowrap;
+  transition: border-color 0.15s ease, background-color 0.15s ease, color 0.15s ease;
 }
 
+#boton-espejo {
+  grid-area: espejo;
+}
+
+#boton-espejo[aria-pressed="true"] {
+  border-color: rgba(56, 189, 248, 0.55);
+  background-color: rgba(56, 189, 248, 0.14);
+  color: var(--acento-envio);
+}
+
+#boton-csv {
+  grid-area: csv;
+}
+
+#boton-espejo:hover,
 #boton-csv:hover {
   border-color: var(--borde-fuerte);
   background-color: #16161b;
@@ -418,11 +445,16 @@ label[for="deslizador-pulso"] {
   object-fit: fill;
 }
 
+/* Inversión espejo visual sincronizada con el muestreo en app.js */
+#visor-camara.espejo #video-webcam {
+  transform: scaleX(-1);
+}
+
 #canvas-receptor {
   pointer-events: none;
 }
 
-/* Caja del mensaje decodificado en tiempo real */
+/* Texto decodificado en tiempo real */
 #texto-recibido {
   grid-area: recibido;
   display: flex;
@@ -439,11 +471,11 @@ label[for="deslizador-pulso"] {
 }
 
 #texto-recibido:empty::before {
-  content: "Esperando señal óptica...";
+  content: "Esperando preámbulo óptico...";
   color: var(--texto-apagado);
 }
 
-/* Barra de 3 métricas en línea (Bits/s, Errores, Reenvíos) sin wrappers extra */
+/* Barra de 3 métricas en línea (Bits/s, Errores, Reenvíos) */
 #metricas {
   grid-area: metricas;
   display: grid;
@@ -477,7 +509,6 @@ label[for="deslizador-pulso"] {
   margin-top: 2px;
 }
 
-/* Ubicación explícita de las 3 columnas en el <dl> */
 #metricas dt:nth-of-type(1) { grid-column: 1; grid-row: 1; }
 #metricas dd:nth-of-type(1) { grid-column: 1; grid-row: 2; color: var(--acento-envio); }
 
@@ -488,14 +519,36 @@ label[for="deslizador-pulso"] {
 #metricas dd:nth-of-type(3) { grid-column: 3; grid-row: 2; border-left: 1px solid var(--borde-capilar); color: var(--acento-alerta); }
 
 /* ============================================================================
-   DISEÑO ADAPTABLE PARA PANTALLAS ESTRECHAS
+   DISEÑO ADAPTABLE
    ============================================================================ */
-@media (max-width: 900px) {
+@media (max-width: 960px) {
   main {
     grid-template-columns: 1fr;
   }
 
   #matriz-emisor {
     width: min(100%, 320px);
+  }
+}
+
+@media (max-width: 560px) {
+  #emisor {
+    grid-template-columns: 1fr auto;
+    grid-template-areas:
+      "titulo  estado"
+      "matriz  matriz"
+      "entrada enviar"
+      "pulso   pulso"
+      "simplex simplex";
+  }
+
+  #receptor {
+    grid-template-columns: 1fr auto;
+    grid-template-areas:
+      "titulo   csv"
+      "espejo   espejo"
+      "visor    visor"
+      "recibido recibido"
+      "metricas metricas";
   }
 }

@@ -3,11 +3,12 @@
    CAPA DE APLICACIÓN E INTERFAZ MINIMALISTA
 
    PROPÓSITO:
-   Conecta el HTML minimalista con CapaFisica y CapaEnlace:
+   Conecta el HTML mínimo con CapaFisica (matriz 4x4 alineada a 1 byte ASCII +
+   4 esquinas de anclaje) y CapaEnlace (Modo Simplex puntual y Stop-and-Wait ARQ):
    1. Genera y pinta las 16 celdas Blanco/Negro de la matriz 4x4 del Emisor.
-   2. Activa la webcam en <video>, muestrea los 16 puntos en un canvas oculto
-      y dibuja la cuadrícula de alineación (verde = 1, rojo = 0) en <canvas>.
-   3. Dispara el destello blanco ACK (400 ms) mediante clase CSS en <body>.
+   2. Activa la webcam en <video>, aplica inversión espejo si el usuario pulsa
+      "Voltear cámara (Espejo)" y dibuja la guía 4x4 (verde = 1, rojo = 0) en <canvas>.
+   3. Dispara el destello blanco ACK (400 ms) por CSS en modo Stop-and-Wait.
    4. Actualiza las 3 métricas en línea (Bits/s, Errores, Reenvíos) y exporta CSV.
    ============================================================================ */
 
@@ -21,7 +22,7 @@
   const PORCENTAJE_GUIA_LECTURA = 68;
 
   // ==========================================================================
-  // 1. REFERENCIAS DIRECTAS AL DOM MINIMALISTA
+  // 1. REFERENCIAS DIRECTAS AL DOM
   // ==========================================================================
   const matrizEmisor = document.getElementById("matriz-emisor");
   const estadoEmisor = document.getElementById("estado-emisor");
@@ -29,7 +30,10 @@
   const botonEnviar = document.getElementById("boton-enviar");
   const deslizadorPulso = document.getElementById("deslizador-pulso");
   const valorPulso = document.getElementById("valor-pulso");
+  const checkboxSimplex = document.getElementById("modo-simplex");
 
+  const botonEspejo = document.getElementById("boton-espejo");
+  const botonCsv = document.getElementById("boton-csv");
   const visorCamara = document.getElementById("visor-camara");
   const videoWebcam = document.getElementById("video-webcam");
   const canvasGuia = document.getElementById("canvas-receptor");
@@ -37,7 +41,6 @@
   const metricaVelocidad = document.getElementById("metrica-velocidad");
   const metricaErrores = document.getElementById("metrica-errores");
   const metricaReenvios = document.getElementById("metrica-reenvios");
-  const botonCsv = document.getElementById("boton-csv");
 
   const ctxGuia = canvasGuia.getContext("2d");
 
@@ -50,10 +53,10 @@
   // ==========================================================================
   const celdasMatriz = [];
   let camaraActiva = false;
+  let espejoActivo = false;
   let temporizadorAck = null;
   let ultimaVelocidadBps = 0;
 
-  // Últimos valores físicos de autocalibración (incluidos en el informe CSV)
   const calibracionFisica = {
     brilloBlanco: null,
     brilloNegro: null,
@@ -75,6 +78,7 @@
     onFinalizar: function () {
       botonEnviar.textContent = "Enviar";
       entradaMensaje.disabled = false;
+      checkboxSimplex.disabled = false;
     }
   });
 
@@ -95,7 +99,7 @@
   // 4. MATRIZ ÓPTICA 4x4 DEL EMISOR (BLANCO #FFFFFF / NEGRO #000000)
   // ==========================================================================
 
-  /** Crea las 16 celdas de la matriz y muestra el patrón inicial REPOSO. */
+  /** Crea las 16 celdas de la matriz y muestra las 4 esquinas en REPOSO. */
   function inicializarMatriz() {
     matrizEmisor.innerHTML = "";
     celdasMatriz.length = 0;
@@ -117,7 +121,7 @@
     }
   }
 
-  /** Actualiza la etiqueta corta de estado y su atributo semántico para CSS. */
+  /** Actualiza la etiqueta corta de estado (`Trama 1/4`, `PREÁMBULO`, etc.). */
   function actualizarEstadoEmisor(codigoEstado, textoCorto) {
     estadoEmisor.textContent = textoCorto;
 
@@ -147,10 +151,10 @@
   }
 
   // ==========================================================================
-  // 5. WEBCAM, LECTURA DE BRILLOS Y CUADRÍCULA SUPERPUESTA EN <canvas>
+  // 5. WEBCAM, CORRECCIÓN DE ESPEJO Y CUADRÍCULA SUPERPUESTA EN <canvas>
   // ==========================================================================
 
-  /** Dibuja un aviso limpio en el canvas cuando la cámara todavía no está activa. */
+  /** Dibuja un aviso limpio en el canvas cuando la cámara aún no está activa. */
   function dibujarAvisoCamara(mensaje) {
     ctxGuia.clearRect(0, 0, canvasGuia.width, canvasGuia.height);
     ctxGuia.fillStyle = "rgba(255, 255, 255, 0.55)";
@@ -160,7 +164,7 @@
     ctxGuia.fillText(mensaje, canvasGuia.width / 2, canvasGuia.height / 2);
   }
 
-  /** Solicita acceso a la webcam con getUserMedia() y arranca el bucle de lectura. */
+  /** Activa la webcam con getUserMedia() y arranca el bucle continuo de lectura. */
   async function activarWebcam() {
     if (camaraActiva) {
       return;
@@ -198,10 +202,11 @@
 
   /**
    * Bucle continuo (~30-60 FPS):
-   * 1) Copia el fotograma del <video> en el canvas interno de muestreo.
-   * 2) Lee los 16 brillos y calcula el umbral dinámico Blanco/Negro (Capa Física).
-   * 3) Entrega la lectura al Receptor y el brillo central al Emisor (Capa de Enlace).
-   * 4) Dibuja únicamente la cuadrícula y los 16 puntos verde (1) / rojo (0) en <canvas>.
+   * 1) Copia el fotograma del <video> en el canvas interno (aplicando volteo
+   *    horizontal exactamente igual que la clase CSS .espejo si está activa).
+   * 2) Lee los 16 brillos y autocalibra usando las 4 esquinas de anclaje.
+   * 3) Entrega la lectura al Receptor y el brillo central al Emisor.
+   * 4) Dibuja la cuadrícula 4x4 y los 16 puntos verde (1) / rojo (0) en <canvas>.
    */
   function bucleLecturaOptica(ahoraMs) {
     if (!camaraActiva) {
@@ -211,7 +216,14 @@
     const ancho = canvasMuestreo.width;
     const alto = canvasMuestreo.height;
 
+    // Si el usuario activó "Voltear cámara (Espejo)", invertimos el muestreo igual que el vídeo
+    ctxMuestreo.save();
+    if (espejoActivo) {
+      ctxMuestreo.translate(ancho, 0);
+      ctxMuestreo.scale(-1, 1);
+    }
     ctxMuestreo.drawImage(videoWebcam, 0, 0, ancho, alto);
+    ctxMuestreo.restore();
 
     const geometria = CapaFisica.calcularCoordenadasCuadricula(ancho, alto, PORCENTAJE_GUIA_LECTURA);
     const brillos = CapaFisica.leerBrillosMatriz4x4(ctxMuestreo, ancho, alto, geometria);
@@ -221,18 +233,16 @@
     calibracionFisica.brilloNegro = lectura.brilloNegro;
     calibracionFisica.umbral = lectura.umbral;
 
-    // Detección de ACK en el Emisor + decodificación de tramas en el Receptor
     const brilloCentral = CapaFisica.calcularBrilloZonaCentral(ctxMuestreo, ancho, alto);
     gestorEmisor.notificarBrilloCentralWebcam(brilloCentral);
     gestorReceptor.procesarLecturaMatriz(lectura, ahoraMs);
 
-    // Superposición limpia sobre el <video>
     dibujarCuadriculaAlineacion(geometria, lectura);
 
     requestAnimationFrame(bucleLecturaOptica);
   }
 
-  /** Dibuja sobre el canvas transparente la rejilla 4x4 y puntos verde (1) / rojo (0). */
+  /** Dibuja la rejilla 4x4 superpuesta, las marcas de calibración y puntos verde/rojo. */
   function dibujarCuadriculaAlineacion(geometria, lectura) {
     const x0 = geometria.origenX;
     const y0 = geometria.origenY;
@@ -241,14 +251,14 @@
 
     ctxGuia.clearRect(0, 0, canvasGuia.width, canvasGuia.height);
 
-    // Marco exterior (cian si hay contraste válido, gris tenue si aún no está alineado)
+    // Marco exterior: verde brillante si las 4 esquinas de anclaje están bien alineadas
     ctxGuia.strokeStyle = lectura.senalValida
-      ? "rgba(56, 189, 248, 0.9)"
-      : "rgba(255, 255, 255, 0.35)";
-    ctxGuia.lineWidth = 1.5;
+      ? "rgba(48, 209, 88, 0.95)"
+      : "rgba(255, 255, 255, 0.38)";
+    ctxGuia.lineWidth = lectura.senalValida ? 2 : 1.5;
     ctxGuia.strokeRect(x0, y0, lado, lado);
 
-    // Líneas internas de la cuadrícula 4x4
+    // Divisiones internas 4x4
     ctxGuia.strokeStyle = "rgba(255, 255, 255, 0.25)";
     ctxGuia.lineWidth = 1;
     ctxGuia.beginPath();
@@ -260,7 +270,7 @@
     }
     ctxGuia.stroke();
 
-    // 16 puntos de lectura: verde = 1 (blanco), rojo = 0 (negro)
+    // 16 puntos de lectura: verde = 1 (Blanco), rojo = 0 (Negro)
     for (let i = 0; i < geometria.centrosCeldas.length; i++) {
       const punto = geometria.centrosCeldas[i];
       const bit = lectura.bitsMatriz[i];
@@ -274,31 +284,34 @@
       ctxGuia.stroke();
     }
 
-    // Marcas mínimas en las 4 esquinas de referencia y control
+    // Etiquetas de anclaje y control para alinear en segundos
     ctxGuia.font = "600 10px ui-monospace, SFMono-Regular, Consolas, monospace";
-    ctxGuia.fillStyle = "rgba(255, 255, 255, 0.78)";
+    ctxGuia.fillStyle = "rgba(255, 255, 255, 0.85)";
     ctxGuia.textAlign = "left";
     ctxGuia.textBaseline = "top";
     ctxGuia.fillText("B", x0 + 5, y0 + 5);
-    ctxGuia.fillText("SEQ", x0 + 3 * paso + 5, y0 + 5);
+    ctxGuia.fillText("CLK", x0 + paso + 5, y0 + 5);
+    ctxGuia.fillText("CLK", x0 + 2 * paso + 5, y0 + 5);
+    ctxGuia.fillText("B", x0 + 3 * paso + 5, y0 + 5);
     ctxGuia.fillText("N", x0 + 5, y0 + 3 * paso + 5);
-    ctxGuia.fillText("PAR", x0 + 3 * paso + 5, y0 + 3 * paso + 5);
+    ctxGuia.fillText("P1", x0 + paso + 5, y0 + 3 * paso + 5);
+    ctxGuia.fillText("P2", x0 + 2 * paso + 5, y0 + 3 * paso + 5);
+    ctxGuia.fillText("N", x0 + 3 * paso + 5, y0 + 3 * paso + 5);
   }
 
   // ==========================================================================
-  // 6. TELEMETRÍA EN LÍNEA Y DESCARGA DE INFORME (.CSV)
+  // 6. TELEMETRÍA EN LÍNEA Y EXPORTACIÓN CSV
   // ==========================================================================
 
-  /** Refresca las 3 métricas en línea: Bits/s, Errores y Reenvíos. */
   function actualizarMetricasDom() {
     metricaVelocidad.textContent = ultimaVelocidadBps.toFixed(1);
     metricaErrores.textContent = String(gestorReceptor.tramasCorruptasDescartadas);
     metricaReenvios.textContent = String(gestorEmisor.retransmisiones);
   }
 
-  /** Genera y descarga el informe completo en formato CSV (compatible con Excel). */
   function descargarInformeCsv() {
     const fecha = new Date().toISOString();
+    const modo = gestorEmisor.modoSimplex ? "Simplex (sin ACK)" : "Stop-and-Wait ARQ";
     const blanco = calibracionFisica.brilloBlanco !== null ? calibracionFisica.brilloBlanco.toFixed(1) : "N/A";
     const negro = calibracionFisica.brilloNegro !== null ? calibracionFisica.brilloNegro.toFixed(1) : "N/A";
     const umbral = calibracionFisica.umbral !== null ? calibracionFisica.umbral.toFixed(1) : "N/A";
@@ -307,14 +320,15 @@
     const filas = [
       ["Metrica", "Valor"],
       ["Fecha", fecha],
+      ["Modo", modo],
       ["Tiempo por pulso (ms)", gestorEmisor.tiempoPulsoMs],
       ["Velocidad util real (Bits/s)", ultimaVelocidadBps.toFixed(2)],
-      ["Tramas enviadas", gestorEmisor.tramasEnviadas],
-      ["Tramas recibidas correctamente", gestorReceptor.tramasRecibidasOk],
-      ["Errores descartados por paridad", gestorReceptor.tramasCorruptasDescartadas],
-      ["Reenvios (Retransmisiones ARQ)", gestorEmisor.retransmisiones],
-      ["Brillo Blanco referencia - Celda 0 (0-255)", blanco],
-      ["Brillo Negro referencia - Celda 12 (0-255)", negro],
+      ["Tramas enviadas (1 byte/trama)", gestorEmisor.tramasEnviadas],
+      ["Tramas recibidas OK", gestorReceptor.tramasRecibidasOk],
+      ["Errores descartados (paridad/ASCII)", gestorReceptor.tramasCorruptasDescartadas],
+      ["Reenvios ARQ", gestorEmisor.retransmisiones],
+      ["Brillo Blanco promedio esquinas sup (0-255)", blanco],
+      ["Brillo Negro promedio esquinas inf (0-255)", negro],
       ["Umbral dinamico calculado (0-255)", umbral],
       ["Mensaje recibido", `"${textoLimpio}"`]
     ];
@@ -353,6 +367,7 @@
     if (gestorEmisor.iniciarTransmision(texto)) {
       botonEnviar.textContent = "Detener";
       entradaMensaje.disabled = true;
+      checkboxSimplex.disabled = true;
     }
   }
 
@@ -370,10 +385,26 @@
     gestorReceptor.establecerTiempoPulsoReferencia(ms);
   });
 
+  checkboxSimplex.addEventListener("change", function () {
+    const esSimplex = checkboxSimplex.checked;
+    gestorEmisor.establecerModoSimplex(esSimplex);
+    gestorReceptor.establecerModoSimplex(esSimplex);
+  });
+
+  // Botón "Voltear cámara (Espejo)" encima del vídeo
+  botonEspejo.addEventListener("click", function () {
+    espejoActivo = !espejoActivo;
+    visorCamara.classList.toggle("espejo", espejoActivo);
+    botonEspejo.setAttribute("aria-pressed", String(espejoActivo));
+  });
+
   visorCamara.addEventListener("click", activarWebcam);
   botonCsv.addEventListener("click", descargarInformeCsv);
 
-  // Arranque inicial
+  // Sincronización inicial con el estado del checkbox Simplex
+  gestorEmisor.establecerModoSimplex(checkboxSimplex.checked);
+  gestorReceptor.establecerModoSimplex(checkboxSimplex.checked);
+
   inicializarMatriz();
   actualizarMetricasDom();
   dibujarAvisoCamara("Haz clic para activar la webcam");

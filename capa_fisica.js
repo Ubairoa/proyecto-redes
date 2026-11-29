@@ -3,238 +3,179 @@
    CAPA DEL MODELO OSI / TCP-IP: CAPA 1 — CAPA FÍSICA (PHYSICAL LAYER)
 
    PROPÓSITO DEL ARCHIVO:
-   Implementa todo lo necesario para convertir información lógica (texto y bits)
-   en señales físicas ópticas (luz blanca / ausencia de luz negra en pantalla)
-   y, en el extremo receptor, muestrear la luz captada por la webcam para
-   decidir si cada celda de la matriz 4x4 representa un bit '1' o un bit '0'.
+   Gestiona la codificación óptica Blanco/Negro en la matriz 4x4 alineada
+   exactamente a 1 byte ASCII (8 bits = 1 letra por fotograma) y la lectura
+   autocalibrada desde la webcam.
 
-   DECISIONES DE DISEÑO A NIVEL DE REDES:
-   1. Modulación OOK espacial en paralelo (On-Off Keying 4x4):
-      En lugar de enviar 1 bit por pulso con un único LED, enviamos 16 celdas
-      en paralelo (12 bits de datos + 4 celdas de control y calibración).
-      - Bit '0' = Negro (#000000)
-      - Bit '1' = Blanco (#FFFFFF)
-   2. Autocalibración dinámica en cada fotograma:
-      La luz ambiental del aula y el ajuste automático de exposición de la
-      webcam cambian constantemente. Por eso fijamos dos celdas piloto:
-      - Celda 0  (esquina superior-izquierda) = SIEMPRE Blanca ('1')
-      - Celda 12 (esquina inferior-izquierda) = SIEMPRE Negra  ('0')
-      Con ellas calculamos en cada fotograma el umbral óptimo de decisión:
-          umbral = (brilloBlanco + brilloNegro) / 2
-   3. Muestreo promediado por región:
-      En vez de leer un solo píxel central (sensible al ruido del sensor CMOS),
-      promediamos un pequeño cuadrado de píxeles en el centro de cada celda.
+   DISTRIBUCIÓN FIJA DE LAS 16 CELDAS (ÍNDICES 0 A 15):
+   +--------------------+--------------------+--------------------+--------------------+
+   | 0: REF BLANCO (1)  | 1: RELOJ A (0/1)   | 2: RELOJ B (1/0)   | 3: REF BLANCO (1)  |
+   +--------------------+--------------------+--------------------+--------------------+
+   | 4: Dato b7 (MSB)   | 5: Dato b6         | 6: Dato b5         | 7: Dato b4         |
+   +--------------------+--------------------+--------------------+--------------------+
+   | 8: Dato b3         | 9: Dato b2         | 10: Dato b1        | 11: Dato b0 (LSB)  |
+   +--------------------+--------------------+--------------------+--------------------+
+   | 12: REF NEGRO (0)  | 13: PARIDAD FILA 1 | 14: PARIDAD FILA 2 | 15: REF NEGRO (0)  |
+   +--------------------+--------------------+--------------------+--------------------+
+
+   VENTAJAS PARA LA DEFENSA EN CLASE:
+   1. Sin "bit-slip": cada trama transporta 1 carácter ASCII completo (8 bits).
+      Si un fotograma se pierde o corrompe, nunca desplaza las letras siguientes.
+   2. 4 esquinas de anclaje (Arriba=Blanco, Abajo=Negro): permiten calibrar el
+      umbral dinámico en cada fotograma y rechazar la lectura si la cámara está
+      girada, tapada o desalineada.
+   3. Filtro ASCII imprimible estricto (códigos 32 a 126): impide que aparezcan
+      símbolos basura ("ÿ", "£", "Í") en la pantalla del receptor.
    ============================================================================ */
 
 (function (ambitoGlobal) {
   "use strict";
 
   // ==========================================================================
-  // CONSTANTES DE LA CAPA FÍSICA
+  // CONSTANTES DE LA MATRIZ ÓPTICA 4x4 ALINEADA A BYTES
   // ==========================================================================
-
-  /** Número de filas y columnas de nuestra matriz óptica cuadrada (4x4 = 16). */
   const TAMANO_MATRIZ = 4;
-
-  /** Total de celdas que forman la matriz física. */
   const TOTAL_CELDAS = 16;
 
-  /**
-   * Posiciones fijas (índices 0 a 15, recorridos por filas de izquierda a derecha):
-   *
-   *   [ 0: REF BLANCO (1) ] [ 1: Dato 0  ] [ 2: Dato 1  ] [ 3: BIT SECUENCIA ]
-   *   [ 4: Dato 2         ] [ 5: Dato 3  ] [ 6: Dato 4  ] [ 7: Dato 5        ]
-   *   [ 8: Dato 6         ] [ 9: Dato 7  ] [10: Dato 8  ] [11: Dato 9        ]
-   *   [12: REF NEGRO (0)  ] [13: Dato 10 ] [14: Dato 11 ] [15: BIT PARIDAD   ]
-   */
-  const INDICE_REFERENCIA_BLANCO = 0;
-  const INDICE_BIT_SECUENCIA = 3;
-  const INDICE_REFERENCIA_NEGRO = 12;
-  const INDICE_BIT_PARIDAD = 15;
+  // 4 esquinas fijas de anclaje y autocalibración (Blanco arriba, Negro abajo)
+  const INDICE_ESQUINA_SUP_IZQ = 0;   // Siempre Blanco (1)
+  const INDICE_ESQUINA_SUP_DER = 3;   // Siempre Blanco (1)
+  const INDICE_ESQUINA_INF_IZQ = 12;  // Siempre Negro  (0)
+  const INDICE_ESQUINA_INF_DER = 15;  // Siempre Negro  (0)
 
-  /** Lista ordenada de los 12 índices reservados para transportar bits de datos. */
-  const INDICES_CELDAS_DATOS = [1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 13, 14];
+  // 2 celdas de reloj/secuencia diferencial: alternan "01" <-> "10" en cada letra nueva
+  const INDICES_RELOJ = [1, 2];
 
-  /** Cada carácter ASCII se codifica exactamente con 8 bits (1 byte). */
+  // 8 celdas centrales = 1 byte exacto (1 carácter ASCII completo por fotograma)
+  const INDICES_DATOS_FILA_1 = [4, 5, 6, 7];     // 4 bits altos (b7..b4)
+  const INDICES_DATOS_FILA_2 = [8, 9, 10, 11];   // 4 bits bajos (b3..b0)
+  const INDICES_CELDAS_DATOS = [4, 5, 6, 7, 8, 9, 10, 11];
+
+  // 2 celdas de paridad par (una por cada fila de 4 bits de datos)
+  const INDICE_PARIDAD_FILA_1 = 13;
+  const INDICE_PARIDAD_FILA_2 = 14;
+
   const BITS_POR_CARACTER = 8;
 
-  /** Cantidad de bits de datos útiles transportados en cada trama óptica 4x4. */
-  const BITS_DATOS_POR_TRAMA = 12;
+  // Rango ASCII imprimible estricto (espacio ' ' = 32 hasta '~' = 126)
+  const ASCII_MIN_IMPRIMIBLE = 32;
+  const ASCII_MAX_IMPRIMIBLE = 126;
 
-  /**
-   * Diferencia mínima de brillo (escala 0-255) exigida entre la Celda 0 (Blanco)
-   * y la Celda 12 (Negro) para considerar que la cámara está enfocando una
-   * señal óptica real y no ruido o una pared uniforme (control mínimo de SNR).
-   */
-  const CONTRASTE_MINIMO_VALIDO = 20;
+  // Contraste mínimo (0-255) entre esquinas blancas y negras para aceptar la lectura
+  const CONTRASTE_MINIMO_VALIDO = 22;
 
-  /**
-   * Radio en píxeles de la ventana cuadrada que se promedia alrededor del
-   * centro de cada celda (radio 4 => bloque de 9x9 = 81 píxeles promediados).
-   */
+  // Radio en píxeles de la ventana promediada en el centro de cada celda
   const RADIO_MUESTRA_CELDA_PX = 4;
 
   // ==========================================================================
-  // 1. CONVERSIÓN TEXTO <-> BITS (ASCII DE 8 BITS)
+  // 1. CONVERSIÓN CARÁCTER ASCII (8 BITS) <-> BITS CON FILTRO ESTRICTO
   // ==========================================================================
 
   /**
-   * Convierte una cadena de texto en una secuencia continua de bits ASCII (8 bits por carácter).
-   *
-   * ENTRADAS:
-   * - texto (string): Mensaje escrito por el usuario (ej. "Hola").
-   *
-   * PROCESO:
-   * 1. Recorre cada carácter del texto.
-   * 2. Obtiene su código numérico (0-255) con charCodeAt().
-   *    Si el carácter superase 255 (ej. un emoji), se sustituye por '?' (63)
-   *    para respetar estrictamente la codificación de 8 bits por carácter.
-   * 3. Convierte ese número a binario base 2 y rellena con ceros a la izquierda
-   *    hasta completar exactamente 8 bits.
-   *
-   * SALIDA:
-   * - (string): Cadena compuesta únicamente por '0' y '1' (longitud = texto.length * 8).
+   * Comprueba si un código numérico pertenece al rango ASCII imprimible (32 a 126).
+   * Evita imprimir caracteres de control o basura UTF-8/Latin-1 ("ÿ", "£", "Í").
+   */
+  function esAsciiImprimible(codigoAscii) {
+    return codigoAscii >= ASCII_MIN_IMPRIMIBLE && codigoAscii <= ASCII_MAX_IMPRIMIBLE;
+  }
+
+  /**
+   * Normaliza un carácter antes de transmitirlo para que pertenezca a ASCII imprimible (32-126).
+   * Sustituye tildes comunes por su letra base (ej. 'á' -> 'a', 'ñ' -> 'n') y otros por '?'.
+   */
+  function normalizarCaracterAscii(caracter) {
+    const mapaAcentos = {
+      á: "a", é: "e", í: "i", ó: "o", ú: "u", ü: "u", ñ: "n",
+      Á: "A", É: "E", Í: "I", Ó: "O", Ú: "U", Ü: "U", Ñ: "N"
+    };
+    const limpio = mapaAcentos[caracter] || caracter;
+    const codigo = limpio.charCodeAt(0);
+    return esAsciiImprimible(codigo) ? limpio : "?";
+  }
+
+  /**
+   * Convierte un carácter ASCII en su cadena binaria exacta de 8 bits.
+   * Ejemplo: 'A' (65) -> "01000001".
+   */
+  function codificarCaracterABits(caracter) {
+    const caracterSeguro = normalizarCaracterAscii(caracter);
+    const codigoAscii = caracterSeguro.charCodeAt(0);
+    return codigoAscii.toString(2).padStart(BITS_POR_CARACTER, "0");
+  }
+
+  /**
+   * Convierte una cadena completa de texto a bits ASCII de 8 bits por carácter.
    */
   function codificarTextoABits(texto) {
-    let cadenaBits = "";
-
+    let bits = "";
     for (let i = 0; i < texto.length; i++) {
-      let codigoAscii = texto.charCodeAt(i);
-
-      // Aseguramos que cada símbolo quepa exactamente en 1 byte (0 a 255)
-      if (codigoAscii > 255) {
-        codigoAscii = 63; // Código ASCII del carácter '?'
-      }
-
-      const bitsDeUnCaracter = codigoAscii.toString(2).padStart(BITS_POR_CARACTER, "0");
-      cadenaBits += bitsDeUnCaracter;
+      bits += codificarCaracterABits(texto[i]);
     }
-
-    return cadenaBits;
+    return bits;
   }
 
   /**
-   * Reconstruye una cadena de texto legible a partir de una secuencia de bits ASCII.
-   *
-   * ENTRADAS:
-   * - cadenaBits (string): Secuencia de '0' y '1' acumulada por el receptor.
-   *
-   * PROCESO:
-   * 1. Divide la secuencia en bloques exactos de 8 bits (1 byte por carácter).
-   * 2. Si sobran menos de 8 bits al final (por una transmisión todavía en curso
-   *    o por el relleno de la última trama de 12 bits), esos bits incompletos se ignoran.
-   * 3. Si un byte completo vale 0 ("00000000", carácter nulo NUL), corresponde al
-   *    relleno (padding) añadido por la Capa de Enlace para completar 12 bits y se omite.
-   * 4. Convierte cada byte válido a su carácter con String.fromCharCode().
-   *
-   * SALIDA:
-   * - (string): Texto decodificado hasta el momento.
+   * Decodifica un bloque exacto de 8 bits a 1 carácter ASCII imprimible (32..126).
+   * Si el byte queda fuera del rango imprimible, devuelve null para descartarlo.
+   */
+  function decodificarByteACaracter(bits8) {
+    if (!bits8 || bits8.length !== BITS_POR_CARACTER) {
+      return null;
+    }
+    const codigo = parseInt(bits8, 2);
+    if (!esAsciiImprimible(codigo)) {
+      return null;
+    }
+    return String.fromCharCode(codigo);
+  }
+
+  /**
+   * Decodifica una cadena de bits (múltiplo de 8) aplicando el filtro ASCII estricto.
    */
   function decodificarBitsATexto(cadenaBits) {
-    let textoDecodificado = "";
-    const cantidadCaracteresCompletos = Math.floor(cadenaBits.length / BITS_POR_CARACTER);
-
-    for (let i = 0; i < cantidadCaracteresCompletos; i++) {
-      const inicio = i * BITS_POR_CARACTER;
-      const byteBits = cadenaBits.slice(inicio, inicio + BITS_POR_CARACTER);
-      const codigoAscii = parseInt(byteBits, 2);
-
-      // El byte 00000000 (0) se usa como relleno al final de los bloques de 12 bits
-      if (codigoAscii === 0) {
-        continue;
+    let texto = "";
+    const totalCaracteres = Math.floor(cadenaBits.length / BITS_POR_CARACTER);
+    for (let i = 0; i < totalCaracteres; i++) {
+      const byteBits = cadenaBits.slice(i * BITS_POR_CARACTER, (i + 1) * BITS_POR_CARACTER);
+      const caracter = decodificarByteACaracter(byteBits);
+      if (caracter !== null) {
+        texto += caracter;
       }
-
-      textoDecodificado += String.fromCharCode(codigoAscii);
     }
-
-    return textoDecodificado;
+    return texto;
   }
 
   // ==========================================================================
-  // 2. LECTURA DE BRILLO (ESCALA DE GRISES 0-255) Y AUTOCALIBRACIÓN
+  // 2. LECTURA DE BRILLO (ESCALA DE GRISES 0-255) Y AUTOCALIBRACIÓN 4 ESQUINAS
   // ==========================================================================
 
-  /**
-   * Calcula la luminancia (escala de grises 0-255) de un píxel RGB.
-   *
-   * DECISIÓN TÉCNICA:
-   * Utilizamos los pesos estándar ITU-R BT.601 (0.299 R + 0.587 G + 0.114 B)
-   * que reflejan la sensibilidad real del ojo humano y de las pantallas LCD.
-   *
-   * ENTRADAS:
-   * - rojo, verde, azul (number): Componentes RGB en rango 0..255.
-   *
-   * SALIDA:
-   * - (number): Valor de brillo en escala de grises de 0 (negro) a 255 (blanco).
-   */
+  /** Calcula la luminancia (0-255) de un píxel RGB con pesos ITU-R BT.601. */
   function calcularLuminanciaPixel(rojo, verde, azul) {
     return 0.299 * rojo + 0.587 * verde + 0.114 * azul;
   }
 
-  /**
-   * Calcula el brillo medio en una pequeña región cuadrada centrada en (centroX, centroY).
-   *
-   * ENTRADAS:
-   * - datosPixeles (Uint8ClampedArray): Buffer RGBA obtenido de canvas.getImageData().data.
-   * - anchoImagen (number): Ancho del canvas en píxeles.
-   * - altoImagen (number): Alto del canvas en píxeles.
-   * - centroX (number): Coordenada X del centro de la celda a muestrear.
-   * - centroY (number): Coordenada Y del centro de la celda a muestrear.
-   * - radioMuestra (number): Radio en píxeles de la ventana de promediado.
-   *
-   * PROCESO:
-   * Recorre los píxeles dentro del cuadrado [centroX - radio, centroX + radio] x
-   * [centroY - radio, centroY + radio], suma su luminancia y divide entre el total
-   * de píxeles leídos para filtrar el ruido puntual de la cámara.
-   *
-   * SALIDA:
-   * - (number): Brillo promedio de la región (0 a 255).
-   */
-  function leerBrilloPromedioRegion(datosPixeles, anchoImagen, altoImagen, centroX, centroY, radioMuestra) {
-    const xInicio = Math.max(0, Math.floor(centroX - radioMuestra));
-    const xFin = Math.min(anchoImagen - 1, Math.floor(centroX + radioMuestra));
-    const yInicio = Math.max(0, Math.floor(centroY - radioMuestra));
-    const yFin = Math.min(altoImagen - 1, Math.floor(centroY + radioMuestra));
+  /** Promedia la luminancia en una ventana cuadrada alrededor de (centroX, centroY). */
+  function leerBrilloPromedioRegion(datosPixeles, anchoImagen, altoImagen, centroX, centroY, radio) {
+    const xInicio = Math.max(0, Math.floor(centroX - radio));
+    const xFin = Math.min(anchoImagen - 1, Math.floor(centroX + radio));
+    const yInicio = Math.max(0, Math.floor(centroY - radio));
+    const yFin = Math.min(altoImagen - 1, Math.floor(centroY + radio));
 
-    let sumaLuminancia = 0;
-    let totalPixeles = 0;
+    let suma = 0;
+    let contador = 0;
 
     for (let y = yInicio; y <= yFin; y++) {
       for (let x = xInicio; x <= xFin; x++) {
-        // Cada píxel ocupa 4 posiciones en el array ImageData: [R, G, B, A]
-        const posicionArray = (y * anchoImagen + x) * 4;
-        const rojo = datosPixeles[posicionArray];
-        const verde = datosPixeles[posicionArray + 1];
-        const azul = datosPixeles[posicionArray + 2];
-
-        sumaLuminancia += calcularLuminanciaPixel(rojo, verde, azul);
-        totalPixeles++;
+        const idx = (y * anchoImagen + x) * 4;
+        suma += calcularLuminanciaPixel(datosPixeles[idx], datosPixeles[idx + 1], datosPixeles[idx + 2]);
+        contador++;
       }
     }
 
-    if (totalPixeles === 0) {
-      return 0;
-    }
-
-    return sumaLuminancia / totalPixeles;
+    return contador > 0 ? suma / contador : 0;
   }
 
-  /**
-   * Calcula la geometría exacta de la cuadrícula 4x4 centrada sobre el canvas de la webcam.
-   *
-   * ENTRADAS:
-   * - anchoCanvas (number): Ancho actual del canvas en píxeles.
-   * - altoCanvas (number): Alto actual del canvas en píxeles.
-   * - porcentajeTamano (number): Porcentaje del lado menor del canvas que ocupará
-   *   la cuadrícula cuadrada (ej. 65 significa 65% de min(ancho, alto)).
-   *
-   * PROCESO:
-   * Centra un cuadrado de lado `ladoCuadricula` en medio del fotograma y calcula
-   * las coordenadas (x, y) exactas del centro de cada una de las 16 celdas.
-   *
-   * SALIDA:
-   * - (Object): { origenX, origenY, ladoCuadricula, tamanoCelda, centrosCeldas[] }
-   */
+  /** Calcula las coordenadas exactas de los 16 centros de la cuadrícula 4x4. */
   function calcularCoordenadasCuadricula(anchoCanvas, altoCanvas, porcentajeTamano) {
     const ladoMenor = Math.min(anchoCanvas, altoCanvas);
     const ladoCuadricula = ladoMenor * (porcentajeTamano / 100);
@@ -242,21 +183,16 @@
 
     const origenX = (anchoCanvas - ladoCuadricula) / 2;
     const origenY = (altoCanvas - ladoCuadricula) / 2;
-
     const centrosCeldas = [];
 
     for (let fila = 0; fila < TAMANO_MATRIZ; fila++) {
       for (let columna = 0; columna < TAMANO_MATRIZ; columna++) {
-        const indice = fila * TAMANO_MATRIZ + columna;
-        const centroX = origenX + (columna + 0.5) * tamanoCelda;
-        const centroY = origenY + (fila + 0.5) * tamanoCelda;
-
         centrosCeldas.push({
-          indice: indice,
+          indice: fila * TAMANO_MATRIZ + columna,
           fila: fila,
           columna: columna,
-          x: centroX,
-          y: centroY
+          x: origenX + (columna + 0.5) * tamanoCelda,
+          y: origenY + (fila + 0.5) * tamanoCelda
         });
       }
     }
@@ -270,189 +206,139 @@
     };
   }
 
-  /**
-   * Lee el brillo promedio (0-255) de las 16 celdas de la matriz 4x4 en un fotograma.
-   *
-   * ENTRADAS:
-   * - contextoCanvas (CanvasRenderingContext2D): Contexto donde se acaba de pintar el vídeo.
-   * - anchoCanvas (number): Ancho del canvas en píxeles.
-   * - altoCanvas (number): Alto del canvas en píxeles.
-   * - geometriaCuadricula (Object): Resultado de calcularCoordenadasCuadricula().
-   *
-   * PROCESO:
-   * Extrae una única vez la imagen completa de la región de la cuadrícula con
-   * getImageData() (más rápido que hacer 16 llamadas separadas) y promedia cada celda.
-   *
-   * SALIDA:
-   * - (number[]): Arreglo de 16 números (brillo 0..255 de cada celda, índices 0 a 15).
-   */
-  function leerBrillosMatriz4x4(contextoCanvas, anchoCanvas, altoCanvas, geometriaCuadricula) {
-    const imagenCompleta = contextoCanvas.getImageData(0, 0, anchoCanvas, altoCanvas);
-    const datosPixeles = imagenCompleta.data;
+  /** Lee los 16 valores promedio de brillo (0-255) del fotograma actual. */
+  function leerBrillosMatriz4x4(contextoCanvas, anchoCanvas, altoCanvas, geometria) {
+    const datosPixeles = contextoCanvas.getImageData(0, 0, anchoCanvas, altoCanvas).data;
     const listaBrillos = [];
-
-    // Ajustamos el radio de muestreo para que nunca se salga de la celda aunque sea pequeña
     const radioEfectivo = Math.max(
       2,
-      Math.min(RADIO_MUESTRA_CELDA_PX, Math.floor(geometriaCuadricula.tamanoCelda * 0.15))
+      Math.min(RADIO_MUESTRA_CELDA_PX, Math.floor(geometria.tamanoCelda * 0.16))
     );
 
-    for (let i = 0; i < geometriaCuadricula.centrosCeldas.length; i++) {
-      const punto = geometriaCuadricula.centrosCeldas[i];
-      const brilloCelda = leerBrilloPromedioRegion(
-        datosPixeles,
-        anchoCanvas,
-        altoCanvas,
-        punto.x,
-        punto.y,
-        radioEfectivo
+    for (let i = 0; i < geometria.centrosCeldas.length; i++) {
+      const punto = geometria.centrosCeldas[i];
+      listaBrillos.push(
+        leerBrilloPromedioRegion(datosPixeles, anchoCanvas, altoCanvas, punto.x, punto.y, radioEfectivo)
       );
-      listaBrillos.push(brilloCelda);
     }
 
     return listaBrillos;
   }
 
-  /**
-   * Calcula dinámicamente el umbral de decisión binario a partir de las dos celdas de referencia.
-   *
-   * FÓRMULA DE AUTOCALIBRACIÓN:
-   *   umbral = (brilloBlanco + brilloNegro) / 2
-   *
-   * ENTRADAS:
-   * - brilloBlanco (number): Brillo medido en la Celda 0 (esquina superior-izquierda).
-   * - brilloNegro  (number): Brillo medido en la Celda 12 (esquina inferior-izquierda).
-   *
-   * SALIDA:
-   * - (number): Umbral dinámico en escala 0..255. Todo brillo estrictamente mayor
-   *   que este umbral se interpretará como bit '1'; en caso contrario, bit '0'.
-   */
+  /** Calcula el umbral dinámico de decisión binaria: (brilloBlanco + brilloNegro) / 2. */
   function calcularUmbralBrillo(brilloBlanco, brilloNegro) {
     return (brilloBlanco + brilloNegro) / 2;
   }
 
   /**
-   * Transforma las 16 lecturas analógicas de brillo en bits digitales ('0' o '1')
-   * aplicando el umbral autocalibrado del fotograma actual.
-   *
-   * ENTRADAS:
-   * - listaBrillos (number[]): Arreglo con los 16 brillos medidos (0..255).
-   *
-   * PROCESO:
-   * 1. Extrae brilloBlanco (Celda 0) y brilloNegro (Celda 12).
-   * 2. Calcula el umbral dinámico con calcularUmbralBrillo().
-   * 3. Verifica que exista suficiente contraste (brilloBlanco - brilloNegro >= CONTRASTE_MINIMO_VALIDO)
-   *    para descartar lecturas cuando la cámara no apunta a la matriz.
-   * 4. Convierte cada una de las 16 celdas en bit 1 (brillo > umbral) o bit 0 (brillo <= umbral).
-   * 5. Separa el bit de secuencia (Celda 3), el bit de paridad (Celda 15) y los 12 bits de datos.
-   *
-   * SALIDA:
-   * - (Object): Lectura física completa lista para entregarse a la Capa de Enlace.
+   * Decodifica los 16 brillos a bits usando las 4 esquinas de anclaje:
+   * - Esquinas superiores (0 y 3) = referencia de Blanco (1)
+   * - Esquinas inferiores (12 y 15) = referencia de Negro (0)
+   * Verifica que el contraste sea suficiente y que las 4 esquinas coincidan
+   * con el patrón [1, 1, 0, 0] para rechazar cámaras giradas o desalineadas.
    */
   function decodificarMatrizDesdeBrillos(listaBrillos) {
-    const brilloBlanco = listaBrillos[INDICE_REFERENCIA_BLANCO];
-    const brilloNegro = listaBrillos[INDICE_REFERENCIA_NEGRO];
+    const brilloSupIzq = listaBrillos[INDICE_ESQUINA_SUP_IZQ];
+    const brilloSupDer = listaBrillos[INDICE_ESQUINA_SUP_DER];
+    const brilloInfIzq = listaBrillos[INDICE_ESQUINA_INF_IZQ];
+    const brilloInfDer = listaBrillos[INDICE_ESQUINA_INF_DER];
+
+    const brilloBlanco = (brilloSupIzq + brilloSupDer) / 2;
+    const brilloNegro = (brilloInfIzq + brilloInfDer) / 2;
     const umbral = calcularUmbralBrillo(brilloBlanco, brilloNegro);
     const contraste = brilloBlanco - brilloNegro;
-    const senalValida = contraste >= CONTRASTE_MINIMO_VALIDO;
 
-    // Decisión binaria (demodulación OOK) para las 16 celdas
+    // Decisión binaria (1 = Blanco, 0 = Negro)
     const bitsMatriz = [];
     for (let i = 0; i < TOTAL_CELDAS; i++) {
-      const bitLeido = listaBrillos[i] > umbral ? 1 : 0;
-      bitsMatriz.push(bitLeido);
+      bitsMatriz.push(listaBrillos[i] > umbral ? 1 : 0);
     }
 
-    // Extraemos las 12 celdas de datos en el orden fijo acordado entre Emisor y Receptor
+    // Validación estricta de las 4 esquinas de anclaje (arriba blancas, abajo negras)
+    const esquinasCorrectas =
+      bitsMatriz[INDICE_ESQUINA_SUP_IZQ] === 1 &&
+      bitsMatriz[INDICE_ESQUINA_SUP_DER] === 1 &&
+      bitsMatriz[INDICE_ESQUINA_INF_IZQ] === 0 &&
+      bitsMatriz[INDICE_ESQUINA_INF_DER] === 0;
+
+    // También comprobamos que la esquina blanca más oscura supere claramente a la negra más clara
+    const minimoBlanco = Math.min(brilloSupIzq, brilloSupDer);
+    const maximoNegro = Math.max(brilloInfIzq, brilloInfDer);
+    const senalValida = esquinasCorrectas && minimoBlanco - maximoNegro >= CONTRASTE_MINIMO_VALIDO;
+
+    // Extraemos las 2 celdas de reloj ("01" o "10")
+    const bitsReloj = String(bitsMatriz[INDICES_RELOJ[0]]) + String(bitsMatriz[INDICES_RELOJ[1]]);
+
+    // Extraemos los 8 bits de datos (1 byte exacto)
     let bitsDatos = "";
     for (let i = 0; i < INDICES_CELDAS_DATOS.length; i++) {
-      const indiceCelda = INDICES_CELDAS_DATOS[i];
-      bitsDatos += String(bitsMatriz[indiceCelda]);
+      bitsDatos += String(bitsMatriz[INDICES_CELDAS_DATOS[i]]);
     }
 
     return {
       brillos: listaBrillos,
       bitsMatriz: bitsMatriz,
       bitsDatos: bitsDatos,
-      bitSecuencia: bitsMatriz[INDICE_BIT_SECUENCIA],
-      bitParidad: bitsMatriz[INDICE_BIT_PARIDAD],
+      bitsReloj: bitsReloj,
+      bitParidad1: bitsMatriz[INDICE_PARIDAD_FILA_1],
+      bitParidad2: bitsMatriz[INDICE_PARIDAD_FILA_2],
       brilloBlanco: brilloBlanco,
       brilloNegro: brilloNegro,
       umbral: umbral,
       contraste: contraste,
+      esquinasCorrectas: esquinasCorrectas,
       senalValida: senalValida
     };
   }
 
-  /**
-   * Mide el brillo promedio de la zona central de la webcam (40% ancho x 40% alto)
-   * para detectar el destello blanco brillante de confirmación (ACK) emitido por
-   * el portátil Receptor.
-   *
-   * ENTRADAS:
-   * - contextoCanvas (CanvasRenderingContext2D): Contexto con el fotograma actual.
-   * - anchoCanvas (number): Ancho del canvas en píxeles.
-   * - altoCanvas (number): Alto del canvas en píxeles.
-   *
-   * PROCESO:
-   * Recorre la región central con pasos de 4 píxeles (submuestreo ligero para
-   * mantener 30-60 FPS fluidos sin sobrecargar la CPU) y devuelve el brillo medio.
-   *
-   * SALIDA:
-   * - (number): Brillo promedio del área central (0..255).
-   */
+  /** Mide el brillo medio de la zona central (40% x 40%) para detectar ACKs ópticos. */
   function calcularBrilloZonaCentral(contextoCanvas, anchoCanvas, altoCanvas) {
     const anchoZona = Math.floor(anchoCanvas * 0.4);
     const altoZona = Math.floor(altoCanvas * 0.4);
     const origenX = Math.floor((anchoCanvas - anchoZona) / 2);
     const origenY = Math.floor((altoCanvas - altoZona) / 2);
 
-    const datosImagen = contextoCanvas.getImageData(origenX, origenY, anchoZona, altoZona).data;
-    const pasoMuestreo = 4; // Evaluamos 1 de cada 4 píxeles en X e Y (suficiente y muy rápido)
+    const datos = contextoCanvas.getImageData(origenX, origenY, anchoZona, altoZona).data;
+    const paso = 4;
+    let suma = 0;
+    let muestras = 0;
 
-    let sumaLuminancia = 0;
-    let totalMuestras = 0;
-
-    for (let y = 0; y < altoZona; y += pasoMuestreo) {
-      for (let x = 0; x < anchoZona; x += pasoMuestreo) {
+    for (let y = 0; y < altoZona; y += paso) {
+      for (let x = 0; x < anchoZona; x += paso) {
         const idx = (y * anchoZona + x) * 4;
-        sumaLuminancia += calcularLuminanciaPixel(
-          datosImagen[idx],
-          datosImagen[idx + 1],
-          datosImagen[idx + 2]
-        );
-        totalMuestras++;
+        suma += calcularLuminanciaPixel(datos[idx], datos[idx + 1], datos[idx + 2]);
+        muestras++;
       }
     }
 
-    if (totalMuestras === 0) {
-      return 0;
-    }
-
-    return sumaLuminancia / totalMuestras;
+    return muestras > 0 ? suma / muestras : 0;
   }
 
-  // ==========================================================================
-  // EXPORTACIÓN PÚBLICA DEL MÓDULO CAPA FÍSICA
-  // ==========================================================================
+  // Exportación pública
   ambitoGlobal.CapaFisica = {
-    // Constantes físicas de la matriz 4x4
     TAMANO_MATRIZ: TAMANO_MATRIZ,
     TOTAL_CELDAS: TOTAL_CELDAS,
-    INDICE_REFERENCIA_BLANCO: INDICE_REFERENCIA_BLANCO,
-    INDICE_BIT_SECUENCIA: INDICE_BIT_SECUENCIA,
-    INDICE_REFERENCIA_NEGRO: INDICE_REFERENCIA_NEGRO,
-    INDICE_BIT_PARIDAD: INDICE_BIT_PARIDAD,
+    INDICE_ESQUINA_SUP_IZQ: INDICE_ESQUINA_SUP_IZQ,
+    INDICE_ESQUINA_SUP_DER: INDICE_ESQUINA_SUP_DER,
+    INDICE_ESQUINA_INF_IZQ: INDICE_ESQUINA_INF_IZQ,
+    INDICE_ESQUINA_INF_DER: INDICE_ESQUINA_INF_DER,
+    INDICES_RELOJ: INDICES_RELOJ,
+    INDICES_DATOS_FILA_1: INDICES_DATOS_FILA_1,
+    INDICES_DATOS_FILA_2: INDICES_DATOS_FILA_2,
     INDICES_CELDAS_DATOS: INDICES_CELDAS_DATOS,
+    INDICE_PARIDAD_FILA_1: INDICE_PARIDAD_FILA_1,
+    INDICE_PARIDAD_FILA_2: INDICE_PARIDAD_FILA_2,
     BITS_POR_CARACTER: BITS_POR_CARACTER,
-    BITS_DATOS_POR_TRAMA: BITS_DATOS_POR_TRAMA,
+    ASCII_MIN_IMPRIMIBLE: ASCII_MIN_IMPRIMIBLE,
+    ASCII_MAX_IMPRIMIBLE: ASCII_MAX_IMPRIMIBLE,
     CONTRASTE_MINIMO_VALIDO: CONTRASTE_MINIMO_VALIDO,
 
-    // Funciones de codificación/decodificación de texto
+    esAsciiImprimible: esAsciiImprimible,
+    normalizarCaracterAscii: normalizarCaracterAscii,
+    codificarCaracterABits: codificarCaracterABits,
     codificarTextoABits: codificarTextoABits,
+    decodificarByteACaracter: decodificarByteACaracter,
     decodificarBitsATexto: decodificarBitsATexto,
-
-    // Funciones de visión artificial y autocalibración óptica
     calcularLuminanciaPixel: calcularLuminanciaPixel,
     leerBrilloPromedioRegion: leerBrilloPromedioRegion,
     calcularCoordenadasCuadricula: calcularCoordenadasCuadricula,
