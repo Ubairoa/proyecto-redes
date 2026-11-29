@@ -1,653 +1,501 @@
 /* ============================================================================
    ARCHIVO: style.css
-   PROPÓSITO:
-   Define la apariencia visual de la aplicación Li-Fi en tema oscuro de alto
-   contraste. En comunicación óptica pantalla -> webcam, un fondo oscuro
-   reduce los reflejos parásitos en el aula y maximiza la relación señal/ruido
-   (SNR) entre las celdas Blancas (#FFFFFF) y Negras (#000000) de la matriz 4x4.
+   ESTILO VISUAL: INSTRUMENTACIÓN ÓPTICA DE LABORATORIO (MODO OSCURO PURO)
+
+   PRINCIPIOS DE DISEÑO:
+   - Estética minimalista de alta precisión (tipografía geométrica + tabular-nums,
+     bordes capilares de 1px, simetría estricta en 4 filas sin <div> extra).
+   - REGLA FÍSICA LI-FI INVIOLABLE:
+     * Fondo general negro puro (#000000) para anular reflejos en el aula.
+     * Las 16 celdas de la matriz 4x4 conservan estrictamente Blanco puro
+       (#FFFFFF) y Negro puro (#000000) sin sombras, degradados ni filtros.
    ============================================================================ */
 
-/* Variables de color y espaciado para mantener un diseño coherente y limpio */
 :root {
-  --fondo-principal: #0a0c10;
-  --fondo-panel: #12161f;
-  --fondo-tarjeta: #181d28;
-  --borde-sutil: #262d3d;
-  --borde-celda-matriz: #2b303b;
-  --texto-principal: #eef2f7;
-  --texto-secundario: #9aa5b8;
-  --color-primario: #3b82f6;
-  --color-primario-hover: #2563eb;
-  --color-exito: #22c55e;
-  --color-peligro: #ef4444;
-  --color-aviso: #f59e0b;
-  --color-cian: #38bdf8;
-  --radio-panel: 12px;
-  --radio-control: 8px;
+  --fondo-puro: #000000;
+  --superficie-panel: #070709;
+  --superficie-control: #0d0d10;
+  --borde-capilar: rgba(255, 255, 255, 0.1);
+  --borde-fuerte: rgba(255, 255, 255, 0.22);
+  --texto-primario: #f5f5f7;
+  --texto-secundario: #86868b;
+  --texto-apagado: #52525b;
+
+  /* Acentos semánticos de instrumentación */
+  --acento-envio: #38bdf8;
+  --acento-ack: #0a84ff;
+  --acento-alerta: #ff9f0a;
+  --acento-ok: #30d158;
+  --acento-error: #ff453a;
+
+  --fuente-sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Segoe UI", system-ui, sans-serif;
+  --fuente-mono: "SF Mono", ui-monospace, "Cascadia Mono", Consolas, monospace;
+
+  --radio-panel: 16px;
+  --radio-control: 10px;
 }
 
-/* Reinicio básico de márgenes y modelo de cajas */
-* {
+/* Reinicio limpio */
+*,
+*::before,
+*::after {
   box-sizing: border-box;
   margin: 0;
   padding: 0;
 }
 
+html,
 body {
-  font-family: "Segoe UI", system-ui, -apple-system, Roboto, sans-serif;
-  background-color: var(--fondo-principal);
-  color: var(--texto-principal);
-  line-height: 1.45;
-  min-height: 100vh;
-  padding: 16px 20px 24px;
+  min-height: 100%;
+  background-color: var(--fondo-puro);
+  color: var(--texto-primario);
+  font-family: var(--fuente-sans);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
 }
 
-/* Clase auxiliar para ocultar elementos dinámicamente */
-.oculto {
-  display: none !important;
+body {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: clamp(14px, 2.5vw, 28px);
 }
 
 /* ============================================================================
-   OVERLAY DE CONFIRMACIÓN VISUAL (ACK)
-   Cuadrado grande blanco brillante (#FFFFFF) mostrado durante 400 ms por el
-   Receptor para que la cámara del Emisor detecte un salto brusco de brillo.
+   DESTELLO VISUAL ACK (400 ms) EN CSS PURO — CERO NODOS EXTRA EN HTML
+   Cuadrado grande blanco puro (#FFFFFF) centrado en la pantalla del Receptor.
    ============================================================================ */
-.overlay-ack {
+body.ack-activo::before {
+  content: "";
   position: fixed;
   inset: 0;
+  z-index: 9998;
+  background-color: #000000;
+  pointer-events: none;
+}
+
+body.ack-activo::after {
+  content: "";
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  width: min(76vw, 76vh);
+  height: min(76vw, 76vh);
+  transform: translate(-50%, -50%);
   z-index: 9999;
-  background-color: rgba(0, 0, 0, 0.55);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  pointer-events: none; /* No bloquea clics del usuario */
-}
-
-.cuadrado-ack {
-  width: min(72vw, 72vh);
-  height: min(72vw, 72vh);
   background-color: #ffffff;
-  border: 6px solid #ffffff;
-  box-shadow: 0 0 80px rgba(255, 255, 255, 0.95);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
-/* Texto muy suave en el borde inferior para no reducir la luminosidad central */
-.texto-ack {
-  color: #e5e7eb;
-  font-size: 1.5rem;
-  font-weight: 700;
-  letter-spacing: 0.25em;
-  user-select: none;
+  pointer-events: none;
 }
 
 /* ============================================================================
-   CABECERA PRINCIPAL
+   CHASIS PRINCIPAL: DOS MÓDULOS SIMÉTRICOS (EMISOR | RECEPTOR)
    ============================================================================ */
-.cabecera {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  align-items: center;
-  gap: 12px;
-  margin-bottom: 16px;
-  padding: 14px 18px;
-  background-color: var(--fondo-panel);
-  border: 1px solid var(--borde-sutil);
+main {
+  width: min(100%, 1140px);
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 20px;
+  align-items: stretch;
+}
+
+section {
+  background-color: var(--superficie-panel);
+  border: 1px solid var(--borde-capilar);
   border-radius: var(--radio-panel);
+  padding: 20px;
+  display: grid;
+  gap: 16px;
 }
 
-.cabecera-titulo h1 {
-  font-size: 1.3rem;
-  font-weight: 700;
-  letter-spacing: -0.01em;
-}
-
-.subtitulo {
-  font-size: 0.88rem;
+/* Tipografía de cabecera de instrumento */
+h1,
+h2 {
+  font-size: 0.78rem;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
   color: var(--texto-secundario);
-  margin-top: 2px;
+  align-self: center;
 }
 
-/* Interruptor visual para "Modo sin ACK (Simplex)" */
-.interruptor-simplex {
+/* ============================================================================
+   BLOQUE EMISOR — REJILLA INTERNA DE 4 FILAS SIN <div> DECORATIVOS
+   ============================================================================ */
+#emisor {
+  grid-template-columns: 1fr auto;
+  grid-template-rows: auto 1fr auto auto;
+  grid-template-areas:
+    "titulo  estado"
+    "matriz  matriz"
+    "entrada enviar"
+    "pulso   pulso";
+}
+
+#emisor h1 {
+  grid-area: titulo;
+}
+
+/* Etiqueta corta de estado con indicador LED de precisión */
+#estado-emisor {
+  grid-area: estado;
+  justify-self: end;
+  align-self: center;
   display: inline-flex;
   align-items: center;
-  gap: 10px;
-  cursor: pointer;
-  background-color: var(--fondo-tarjeta);
-  border: 1px solid var(--borde-sutil);
-  padding: 8px 14px;
+  gap: 7px;
+  padding: 5px 11px;
   border-radius: 999px;
-  user-select: none;
-}
-
-.interruptor-simplex input {
-  position: absolute;
-  opacity: 0;
-  width: 0;
-  height: 0;
-}
-
-.interruptor-deslizador {
-  position: relative;
-  width: 42px;
-  height: 22px;
-  background-color: #334155;
-  border-radius: 999px;
-  transition: background-color 0.2s ease;
-}
-
-.interruptor-deslizador::after {
-  content: "";
-  position: absolute;
-  top: 3px;
-  left: 3px;
-  width: 16px;
-  height: 16px;
-  background-color: #ffffff;
-  border-radius: 50%;
-  transition: transform 0.2s ease;
-}
-
-.interruptor-simplex input:checked + .interruptor-deslizador {
-  background-color: var(--color-aviso);
-}
-
-.interruptor-simplex input:checked + .interruptor-deslizador::after {
-  transform: translateX(20px);
-}
-
-.interruptor-etiqueta {
-  font-size: 0.88rem;
+  border: 1px solid var(--borde-capilar);
+  background-color: var(--superficie-control);
+  font-family: var(--fuente-mono);
+  font-size: 0.72rem;
   font-weight: 600;
-}
-
-/* ============================================================================
-   DISPOSICIÓN PRINCIPAL EN DOS COLUMNAS (EMISOR IZQUIERDA / RECEPTOR DERECHA)
-   ============================================================================ */
-.disposicion-principal {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 16px;
-  margin-bottom: 16px;
-}
-
-.panel {
-  background-color: var(--fondo-panel);
-  border: 1px solid var(--borde-sutil);
-  border-radius: var(--radio-panel);
-  padding: 16px;
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-}
-
-.panel-cabecera {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 10px;
-  border-bottom: 1px solid var(--borde-sutil);
-  padding-bottom: 10px;
-}
-
-.panel-cabecera h2 {
-  font-size: 1.05rem;
-  font-weight: 600;
-}
-
-/* Insignias de estado de protocolo (REPOSO, ENVIANDO, ESPERANDO ACK, etc.) */
-.badge-estado {
-  font-size: 0.78rem;
-  font-weight: 700;
-  padding: 5px 10px;
-  border-radius: 999px;
-  letter-spacing: 0.04em;
+  letter-spacing: 0.08em;
   text-transform: uppercase;
-  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  color: var(--texto-primario);
 }
 
-.estado-reposo {
-  background-color: #1e293b;
-  color: #cbd5e1;
-  border: 1px solid #334155;
+#estado-emisor::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background-color: var(--texto-apagado);
 }
 
-.estado-activo {
-  background-color: rgba(59, 130, 246, 0.2);
-  color: #93c5fd;
-  border: 1px solid #3b82f6;
+#estado-emisor[data-estado="enviando"] {
+  border-color: rgba(56, 189, 248, 0.4);
+  color: var(--acento-envio);
+}
+#estado-emisor[data-estado="enviando"]::before {
+  background-color: var(--acento-envio);
 }
 
-.estado-espera-ack {
-  background-color: rgba(56, 189, 248, 0.2);
-  color: #7dd3fc;
-  border: 1px solid #38bdf8;
+#estado-emisor[data-estado="ack"] {
+  border-color: rgba(10, 132, 255, 0.45);
+  color: #60a5fa;
+}
+#estado-emisor[data-estado="ack"]::before {
+  background-color: var(--acento-ack);
 }
 
-.estado-retransmitiendo {
-  background-color: rgba(245, 158, 11, 0.2);
-  color: #fcd34d;
-  border: 1px solid #f59e0b;
+#estado-emisor[data-estado="retransmitiendo"] {
+  border-color: rgba(255, 159, 10, 0.45);
+  color: var(--acento-alerta);
+}
+#estado-emisor[data-estado="retransmitiendo"]::before {
+  background-color: var(--acento-alerta);
 }
 
-.estado-completado {
-  background-color: rgba(34, 197, 94, 0.2);
-  color: #86efac;
-  border: 1px solid #22c55e;
+#estado-emisor[data-estado="completado"] {
+  border-color: rgba(48, 209, 88, 0.45);
+  color: var(--acento-ok);
+}
+#estado-emisor[data-estado="completado"]::before {
+  background-color: var(--acento-ok);
 }
 
 /* ============================================================================
-   MATRIZ ÓPTICA 4x4 DEL EMISOR
-   Grande, perfectamente cuadrada y rodeada de fondo oscuro para facilitar
-   el encuadre desde la webcam del otro portátil.
+   MATRIZ ÓPTICA 4x4 — ZONA FÍSICA ESTRICTA (#FFFFFF y #000000 PUROS)
+   Sin sombras interiores, sin degradados, sin filtros y sin transiciones.
    ============================================================================ */
-.contenedor-matriz-optica {
-  display: flex;
-  justify-content: center;
-  align-items: center;
-  background-color: #050608;
-  border: 1px solid var(--borde-sutil);
-  border-radius: var(--radio-control);
-  padding: 18px;
-}
-
-.matriz-4x4 {
+#matriz-emisor {
+  grid-area: matriz;
+  justify-self: center;
+  align-self: center;
   width: min(100%, 380px);
   aspect-ratio: 1 / 1;
   display: grid;
   grid-template-columns: repeat(4, 1fr);
   grid-template-rows: repeat(4, 1fr);
-  background-color: var(--borde-celda-matriz);
-  gap: 2px; /* Bordes grises oscuros finos para separar visualmente cada celda */
-  border: 2px solid var(--borde-celda-matriz);
+  gap: 2px;
+  padding: 2px;
+  background-color: #1f1f24;
+  border: 1px solid #27272a;
 }
 
-.celda-matriz {
+#matriz-emisor > div {
   width: 100%;
   height: 100%;
-  /* Sin transición CSS: en Capa Física queremos flancos digitales limpios e instantáneos */
-  transition: none;
+  box-shadow: none !important;
+  background-image: none !important;
+  filter: none !important;
+  transition: none !important;
 }
 
-.celda-bit-0 {
+#matriz-emisor .celda-bit-0 {
   background-color: #000000;
 }
 
-.celda-bit-1 {
+#matriz-emisor .celda-bit-1 {
   background-color: #ffffff;
 }
 
-/* Leyenda descriptiva debajo de la matriz */
-.leyenda-matriz {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  gap: 8px 14px;
-  font-size: 0.78rem;
-  color: var(--texto-secundario);
-}
-
-.etiqueta-leyenda {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.punto-leyenda {
-  display: inline-block;
-  width: 10px;
-  height: 10px;
-  border-radius: 2px;
-  border: 1px solid #64748b;
-}
-
-.punto-leyenda.blanco { background-color: #ffffff; }
-.punto-leyenda.negro { background-color: #000000; }
-.punto-leyenda.secuencia { background-color: var(--color-cian); }
-.punto-leyenda.paridad { background-color: var(--color-aviso); }
-.punto-leyenda.datos { background-color: #64748b; }
-
-/* ============================================================================
-   BARRA DE PROGRESO Y CONTROLES DEL EMISOR
-   ============================================================================ */
-.bloque-progreso {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.progreso-cabecera {
-  display: flex;
-  justify-content: space-between;
-  font-size: 0.84rem;
-  color: var(--texto-secundario);
-}
-
-.barra-progreso-fondo {
+/* Campo de texto y botón Enviar */
+#entrada-mensaje {
+  grid-area: entrada;
   width: 100%;
-  height: 10px;
-  background-color: #1f2634;
-  border-radius: 999px;
-  overflow: hidden;
-}
-
-.barra-progreso-relleno {
-  height: 100%;
-  background: linear-gradient(90deg, var(--color-primario), var(--color-cian));
-  transition: width 0.2s ease;
-}
-
-.bloque-formulario {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.bloque-formulario label {
-  font-size: 0.86rem;
-  color: var(--texto-secundario);
-}
-
-.fila-entrada-botones {
-  display: flex;
-  gap: 8px;
-}
-
-input[type="text"],
-textarea {
-  width: 100%;
-  background-color: #0b0e14;
-  color: var(--texto-principal);
-  border: 1px solid var(--borde-sutil);
+  height: 44px;
+  padding: 0 14px;
+  background-color: var(--superficie-control);
+  color: var(--texto-primario);
+  border: 1px solid var(--borde-capilar);
   border-radius: var(--radio-control);
-  padding: 10px 12px;
+  font-family: var(--fuente-sans);
   font-size: 0.94rem;
-  font-family: inherit;
+  transition: border-color 0.15s ease;
 }
 
-input[type="text"]:focus,
-textarea:focus {
-  outline: 2px solid var(--color-primario);
-  border-color: transparent;
+#entrada-mensaje::placeholder {
+  color: var(--texto-apagado);
 }
 
-/* Botones de acción */
-.boton {
-  border: none;
+#entrada-mensaje:focus-visible {
+  outline: none;
+  border-color: var(--borde-fuerte);
+}
+
+#entrada-mensaje:disabled {
+  opacity: 0.55;
+}
+
+#boton-enviar {
+  grid-area: enviar;
+  height: 44px;
+  padding: 0 22px;
+  border: 1px solid rgba(255, 255, 255, 0.9);
   border-radius: var(--radio-control);
-  padding: 9px 15px;
+  background-color: #f5f5f7;
+  color: #000000;
+  font-family: var(--fuente-sans);
   font-size: 0.88rem;
   font-weight: 600;
+  letter-spacing: 0.01em;
   cursor: pointer;
-  color: #ffffff;
-  white-space: nowrap;
-  transition: background-color 0.15s ease, opacity 0.15s ease;
+  transition: background-color 0.15s ease, transform 0.1s ease;
 }
 
-.boton:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
+#boton-enviar:hover {
+  background-color: #ffffff;
 }
 
-.boton-primario { background-color: var(--color-primario); }
-.boton-primario:hover:not(:disabled) { background-color: var(--color-primario-hover); }
-
-.boton-peligro { background-color: var(--color-peligro); }
-.boton-peligro:hover:not(:disabled) { background-color: #dc2626; }
-
-.boton-secundario {
-  background-color: #263042;
-  color: var(--texto-principal);
-  border: 1px solid #374359;
-}
-.boton-secundario:hover:not(:disabled) { background-color: #334155; }
-
-.boton-exito { background-color: #16a34a; }
-.boton-exito:hover:not(:disabled) { background-color: #15803d; }
-
-.boton-enlace {
-  background: none;
-  border: none;
-  color: var(--color-cian);
-  font-size: 0.8rem;
-  cursor: pointer;
-  text-decoration: underline;
+#boton-enviar:active {
+  transform: scale(0.98);
 }
 
-/* Deslizadores de pulso y timeout */
-.rejilla-controles-emisor {
+#boton-enviar:focus-visible,
+#boton-csv:focus-visible {
+  outline: 2px solid var(--acento-envio);
+  outline-offset: 2px;
+}
+
+/* Control deslizante de pulso (ms) */
+label[for="deslizador-pulso"] {
+  grid-area: pulso;
   display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 12px;
-}
-
-.control-deslizador {
-  background-color: var(--fondo-tarjeta);
-  border: 1px solid var(--borde-sutil);
-  border-radius: var(--radio-control);
-  padding: 10px 12px;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.control-cabecera {
-  display: flex;
-  justify-content: space-between;
+  grid-template-columns: auto 1fr;
   align-items: center;
+  gap: 14px;
+  min-height: 54px;
+  padding: 0 14px;
+  background-color: var(--superficie-control);
+  border: 1px solid var(--borde-capilar);
+  border-radius: var(--radio-control);
+}
+
+#valor-pulso {
+  font-family: var(--fuente-mono);
   font-size: 0.84rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--texto-primario);
+  min-width: 64px;
 }
 
-.control-cabecera strong {
-  color: var(--color-cian);
-}
-
-.control-deslizador input[type="range"] {
+#deslizador-pulso {
+  -webkit-appearance: none;
+  appearance: none;
   width: 100%;
-  accent-color: var(--color-primario);
+  height: 2px;
+  background-color: rgba(255, 255, 255, 0.2);
+  border-radius: 999px;
   cursor: pointer;
 }
 
-.ayuda-control {
-  font-size: 0.74rem;
-  color: var(--texto-secundario);
+#deslizador-pulso::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background-color: #ffffff;
+  border: 2px solid #000000;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.55);
+  transition: transform 0.12s ease;
+}
+
+#deslizador-pulso::-webkit-slider-thumb:hover {
+  transform: scale(1.15);
+}
+
+#deslizador-pulso::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background-color: #ffffff;
+  border: 2px solid #000000;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.55);
 }
 
 /* ============================================================================
-   PANEL RECEPTOR: WEBCAM, CANVAS DE ALINEACIÓN, MENSAJE Y LOG
+   BLOQUE RECEPTOR — REJILLA SIMÉTRICA DE 4 FILAS SIN <div> DECORATIVOS
    ============================================================================ */
-.barra-herramientas-camara {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 12px;
+#receptor {
+  grid-template-columns: 1fr auto;
+  grid-template-rows: auto 1fr auto auto;
+  grid-template-areas:
+    "titulo   csv"
+    "visor    visor"
+    "recibido recibido"
+    "metricas metricas";
 }
 
-.control-inline {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 0.84rem;
-  color: var(--texto-secundario);
+#receptor h2 {
+  grid-area: titulo;
 }
 
-.control-inline input[type="range"] {
-  width: 100px;
-  accent-color: var(--color-cian);
+/* Botón discreto de exportación CSV en la cabecera del Receptor */
+#boton-csv {
+  grid-area: csv;
+  justify-self: end;
+  align-self: center;
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: 1px solid var(--borde-capilar);
+  background-color: var(--superficie-control);
+  color: var(--texto-primario);
+  font-family: var(--fuente-mono);
+  font-size: 0.72rem;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
 }
 
-.control-inline strong {
-  color: var(--texto-principal);
-  min-width: 34px;
+#boton-csv:hover {
+  border-color: var(--borde-fuerte);
+  background-color: #16161b;
 }
 
-.control-checkbox {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 0.84rem;
-  color: var(--texto-secundario);
+/* Visor de cámara: <video> y <canvas> exactamente superpuestos */
+#visor-camara {
+  grid-area: visor;
+  position: relative;
+  width: 100%;
+  max-height: 380px;
+  aspect-ratio: 4 / 3;
+  align-self: center;
+  justify-self: center;
+  background-color: #000000;
+  border: 1px solid var(--borde-capilar);
+  border-radius: var(--radio-control);
+  overflow: hidden;
   cursor: pointer;
 }
 
-.contenedor-visor-camara {
-  position: relative;
-  width: 100%;
-  aspect-ratio: 4 / 3;
-  background-color: #050608;
-  border: 1px solid var(--borde-sutil);
-  border-radius: var(--radio-control);
-  overflow: hidden;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
+#video-webcam,
 #canvas-receptor {
+  position: absolute;
+  inset: 0;
   width: 100%;
   height: 100%;
   display: block;
-  object-fit: contain;
 }
 
-.aviso-camara-apagada {
-  position: absolute;
-  inset: 0;
+#video-webcam {
+  object-fit: fill;
+}
+
+#canvas-receptor {
+  pointer-events: none;
+}
+
+/* Caja del mensaje decodificado en tiempo real */
+#texto-recibido {
+  grid-area: recibido;
   display: flex;
-  flex-direction: column;
   align-items: center;
-  justify-content: center;
-  text-align: center;
-  padding: 20px;
-  gap: 8px;
-  background-color: rgba(5, 6, 8, 0.85);
-  color: var(--texto-secundario);
-  font-size: 0.9rem;
-}
-
-.aviso-secundario {
-  font-size: 0.82rem;
-}
-
-.texto-verde { color: var(--color-exito); font-weight: 700; }
-.texto-rojo { color: var(--color-peligro); font-weight: 700; }
-
-/* Mensaje recibido y Log de eventos */
-.cabecera-subbloque {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  margin-bottom: 6px;
-}
-
-.cabecera-subbloque label,
-.cabecera-subbloque h3 {
-  font-size: 0.86rem;
-  font-weight: 600;
-  color: var(--texto-secundario);
-}
-
-#salida-mensaje-recibido {
-  resize: vertical;
-  font-family: "Consolas", "Courier New", monospace;
-  font-size: 0.96rem;
-  color: #86efac;
-}
-
-.contenedor-log {
-  height: 155px;
-  overflow-y: auto;
-  background-color: #080a0f;
-  border: 1px solid var(--borde-sutil);
+  min-height: 44px;
+  padding: 10px 14px;
+  background-color: var(--superficie-control);
+  border: 1px solid var(--borde-capilar);
   border-radius: var(--radio-control);
-  padding: 8px 10px;
-  font-family: "Consolas", "Courier New", monospace;
-  font-size: 0.78rem;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.linea-log {
-  display: flex;
-  gap: 6px;
+  font-family: var(--fuente-mono);
+  font-size: 0.94rem;
+  color: var(--acento-ok);
   word-break: break-word;
 }
 
-.log-hora {
-  color: #64748b;
-  flex-shrink: 0;
+#texto-recibido:empty::before {
+  content: "Esperando señal óptica...";
+  color: var(--texto-apagado);
 }
 
-.log-origen {
-  font-weight: 700;
-  flex-shrink: 0;
-}
-
-.log-info .log-origen { color: var(--color-cian); }
-.log-exito .log-origen { color: var(--color-exito); }
-.log-aviso .log-origen { color: var(--color-aviso); }
-.log-error .log-origen { color: var(--color-peligro); }
-
-/* ============================================================================
-   PANEL DE TELEMETRÍA INFERIOR
-   ============================================================================ */
-.acciones-telemetria {
-  display: flex;
-  gap: 8px;
-}
-
-.rejilla-metricas {
+/* Barra de 3 métricas en línea (Bits/s, Errores, Reenvíos) sin wrappers extra */
+#metricas {
+  grid-area: metricas;
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
-  gap: 10px;
-}
-
-.tarjeta-metrica {
-  background-color: var(--fondo-tarjeta);
-  border: 1px solid var(--borde-sutil);
+  grid-template-columns: repeat(3, 1fr);
+  grid-template-rows: auto auto;
+  min-height: 54px;
+  padding: 8px 0;
+  background-color: var(--superficie-control);
+  border: 1px solid var(--borde-capilar);
   border-radius: var(--radio-control);
-  padding: 10px 12px;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
 }
 
-.metrica-etiqueta {
-  font-size: 0.76rem;
+#metricas dt {
+  font-size: 0.66rem;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
   color: var(--texto-secundario);
+  text-align: center;
+  align-self: end;
 }
 
-.metrica-valor {
-  font-size: 1.15rem;
-  font-weight: 700;
-  font-family: "Consolas", "Courier New", monospace;
+#metricas dd {
+  font-family: var(--fuente-mono);
+  font-size: 1rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--texto-primario);
+  text-align: center;
+  align-self: start;
+  margin-top: 2px;
 }
 
-.valor-verde { color: var(--color-exito); }
-.valor-rojo { color: var(--color-peligro); }
-.valor-amarillo { color: var(--color-aviso); }
-.valor-cian { color: var(--color-cian); }
+/* Ubicación explícita de las 3 columnas en el <dl> */
+#metricas dt:nth-of-type(1) { grid-column: 1; grid-row: 1; }
+#metricas dd:nth-of-type(1) { grid-column: 1; grid-row: 2; color: var(--acento-envio); }
+
+#metricas dt:nth-of-type(2) { grid-column: 2; grid-row: 1; border-left: 1px solid var(--borde-capilar); }
+#metricas dd:nth-of-type(2) { grid-column: 2; grid-row: 2; border-left: 1px solid var(--borde-capilar); color: var(--acento-error); }
+
+#metricas dt:nth-of-type(3) { grid-column: 3; grid-row: 1; border-left: 1px solid var(--borde-capilar); }
+#metricas dd:nth-of-type(3) { grid-column: 3; grid-row: 2; border-left: 1px solid var(--borde-capilar); color: var(--acento-alerta); }
 
 /* ============================================================================
-   DISEÑO ADAPTABLE PARA PANTALLAS MÁS ESTRECHAS
+   DISEÑO ADAPTABLE PARA PANTALLAS ESTRECHAS
    ============================================================================ */
-@media (max-width: 1020px) {
-  .disposicion-principal {
-    grid-template-columns: 1fr;
-  }
-}
-
-@media (max-width: 600px) {
-  .rejilla-controles-emisor {
+@media (max-width: 900px) {
+  main {
     grid-template-columns: 1fr;
   }
 
-  .fila-entrada-botones {
-    flex-direction: column;
+  #matriz-emisor {
+    width: min(100%, 320px);
   }
 }

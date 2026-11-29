@@ -1,834 +1,381 @@
 /* ============================================================================
    ARCHIVO: app.js
-   CAPA DEL MODELO OSI / TCP-IP: CAPA DE APLICACIÓN E INTERFAZ DE USUARIO
+   CAPA DE APLICACIÓN E INTERFAZ MINIMALISTA
 
-   PROPÓSITO DEL ARCHIVO:
-   Actúa como puente entre el usuario (navegador web, pantalla y webcam) y los
-   módulos de red separados por capas (CapaFisica y CapaEnlace):
-   1. Dibuja y actualiza la matriz óptica 4x4 del Panel Emisor.
-   2. Captura el vídeo en vivo de la webcam con getUserMedia().
-   3. Procesa cada fotograma en un <canvas>, lee los brillos mediante CapaFisica
-      y dibuja la cuadrícula de alineación con puntitos VERDES (1) y ROJOS (0).
-   4. Muestra el cuadrado grande Blanco brillante (ACK) durante 400 ms cuando
-      CapaEnlace confirma la recepción válida de una trama.
-   5. Actualiza los contadores de telemetría en tiempo real y genera el archivo
-      descargable "Informe (.CSV)" para documentar pruebas en la defensa oral.
+   PROPÓSITO:
+   Conecta el HTML minimalista con CapaFisica y CapaEnlace:
+   1. Genera y pinta las 16 celdas Blanco/Negro de la matriz 4x4 del Emisor.
+   2. Activa la webcam en <video>, muestrea los 16 puntos en un canvas oculto
+      y dibuja la cuadrícula de alineación (verde = 1, rojo = 0) en <canvas>.
+   3. Dispara el destello blanco ACK (400 ms) mediante clase CSS en <body>.
+   4. Actualiza las 3 métricas en línea (Bits/s, Errores, Reenvíos) y exporta CSV.
    ============================================================================ */
 
 (function () {
   "use strict";
 
-  // Referencias a los módulos de capas inferiores
   const CapaFisica = window.CapaFisica;
   const CapaEnlace = window.CapaEnlace;
 
-  // ==========================================================================
-  // 1. REFERENCIAS A LOS ELEMENTOS DEL DOM (INTERFAZ HTML)
-  // ==========================================================================
-  const dom = {
-    // Overlay ACK
-    overlayAck: document.getElementById("overlay-ack"),
-
-    // Control global Simplex
-    interruptorSimplex: document.getElementById("interruptor-simplex"),
-
-    // Panel Emisor
-    matrizEmisor: document.getElementById("matriz-emisor"),
-    badgeEstadoEmisor: document.getElementById("badge-estado-emisor"),
-    textoProgresoEmisor: document.getElementById("texto-progreso-emisor"),
-    porcentajeProgresoEmisor: document.getElementById("porcentaje-progreso-emisor"),
-    barraProgresoRelleno: document.getElementById("barra-progreso-relleno"),
-    barraProgresoAria: document.getElementById("barra-progreso-aria"),
-    entradaMensaje: document.getElementById("entrada-mensaje"),
-    botonEnviar: document.getElementById("boton-enviar"),
-    botonDetener: document.getElementById("boton-detener"),
-    deslizadorPulso: document.getElementById("deslizador-pulso"),
-    valorPulso: document.getElementById("valor-pulso"),
-    deslizadorTimeout: document.getElementById("deslizador-timeout"),
-    valorTimeout: document.getElementById("valor-timeout"),
-
-    // Panel Receptor
-    badgeEstadoReceptor: document.getElementById("badge-estado-receptor"),
-    botonCamara: document.getElementById("boton-camara"),
-    deslizadorTamanoGuia: document.getElementById("deslizador-tamano-guia"),
-    valorTamanoGuia: document.getElementById("valor-tamano-guia"),
-    checkboxEspejo: document.getElementById("checkbox-espejo"),
-    videoWebcam: document.getElementById("video-webcam"),
-    canvasReceptor: document.getElementById("canvas-receptor"),
-    avisoCamaraApagada: document.getElementById("aviso-camara-apagada"),
-    salidaMensajeRecibido: document.getElementById("salida-mensaje-recibido"),
-    botonLimpiarRecibido: document.getElementById("boton-limpiar-recibido"),
-    contenedorLog: document.getElementById("contenedor-log"),
-    botonLimpiarLog: document.getElementById("boton-limpiar-log"),
-
-    // Panel de Telemetría y CSV
-    botonReiniciarMetricas: document.getElementById("boton-reiniciar-metricas"),
-    botonDescargarCsv: document.getElementById("boton-descargar-csv"),
-    metricaPulso: document.getElementById("metrica-pulso"),
-    metricaVelocidad: document.getElementById("metrica-velocidad"),
-    metricaTramasEnviadas: document.getElementById("metrica-tramas-enviadas"),
-    metricaTramasRecibidas: document.getElementById("metrica-tramas-recibidas"),
-    metricaTramasCorruptas: document.getElementById("metrica-tramas-corruptas"),
-    metricaRetransmisiones: document.getElementById("metrica-retransmisiones"),
-    metricaBrilloBlanco: document.getElementById("metrica-brillo-blanco"),
-    metricaBrilloNegro: document.getElementById("metrica-brillo-negro"),
-    metricaUmbral: document.getElementById("metrica-umbral")
-  };
-
-  // Contexto 2D del canvas del receptor (willReadFrequently optimiza getImageData)
-  const contextoCanvas = dom.canvasReceptor.getContext("2d", {
-    willReadFrequently: true
-  });
+  /** Tamaño relativo de la cuadrícula de lectura respecto al lado menor del vídeo. */
+  const PORCENTAJE_GUIA_LECTURA = 68;
 
   // ==========================================================================
-  // 2. ESTADO GLOBAL DE LA INTERFAZ Y TELEMETRÍA
+  // 1. REFERENCIAS DIRECTAS AL DOM MINIMALISTA
   // ==========================================================================
+  const matrizEmisor = document.getElementById("matriz-emisor");
+  const estadoEmisor = document.getElementById("estado-emisor");
+  const entradaMensaje = document.getElementById("entrada-mensaje");
+  const botonEnviar = document.getElementById("boton-enviar");
+  const deslizadorPulso = document.getElementById("deslizador-pulso");
+  const valorPulso = document.getElementById("valor-pulso");
 
-  /** Arreglo con los 16 elementos <div> de la matriz óptica 4x4 del Emisor. */
-  const celdasDomMatriz = [];
+  const visorCamara = document.getElementById("visor-camara");
+  const videoWebcam = document.getElementById("video-webcam");
+  const canvasGuia = document.getElementById("canvas-receptor");
+  const textoRecibido = document.getElementById("texto-recibido");
+  const metricaVelocidad = document.getElementById("metrica-velocidad");
+  const metricaErrores = document.getElementById("metrica-errores");
+  const metricaReenvios = document.getElementById("metrica-reenvios");
+  const botonCsv = document.getElementById("boton-csv");
 
-  /** Flujo de vídeo activo devuelto por getUserMedia(), o null si está apagada. */
-  let flujoWebcamActivo = null;
+  const ctxGuia = canvasGuia.getContext("2d");
 
-  /** Identificador de requestAnimationFrame para detener el bucle limpiamente. */
-  let idBucleAnimacion = null;
+  // Canvas interno fuera del DOM para muestrear los píxeles limpios del <video>
+  const canvasMuestreo = document.createElement("canvas");
+  const ctxMuestreo = canvasMuestreo.getContext("2d", { willReadFrequently: true });
 
-  /** Temporizador para ocultar el cuadrado blanco ACK a los 400 ms. */
-  let temporizadorOcultarAck = null;
+  // ==========================================================================
+  // 2. ESTADO DE LA INTERFAZ Y TELEMETRÍA
+  // ==========================================================================
+  const celdasMatriz = [];
+  let camaraActiva = false;
+  let temporizadorAck = null;
+  let ultimaVelocidadBps = 0;
 
-  /** Últimos valores medidos en Capa Física (para mostrar en pantalla y exportar a CSV). */
-  const ultimaTelemetriaFisica = {
+  // Últimos valores físicos de autocalibración (incluidos en el informe CSV)
+  const calibracionFisica = {
     brilloBlanco: null,
     brilloNegro: null,
-    umbral: null,
-    contraste: null,
-    senalValida: false
+    umbral: null
   };
 
-  /** Historial de eventos en memoria para incluirlos en el informe CSV descargable. */
-  const historialEventosCsv = [];
-
-  /** Control para refrescar los números de brillo en el DOM ~10 veces por segundo (más legible). */
-  let tiempoUltimoRefrescoBrilloMs = 0;
-
-  /** Última velocidad útil registrada (bps) ya sea por emisión o por recepción. */
-  let ultimaVelocidadUtilBps = 0;
-
   // ==========================================================================
-  // 3. INSTANCIACIÓN DE LOS GESTORES DE CAPA DE ENLACE (EMISOR Y RECEPTOR)
+  // 3. INSTANCIAS DE CAPA DE ENLACE (EMISOR Y RECEPTOR)
   // ==========================================================================
-
   const gestorEmisor = new CapaEnlace.GestorEmisorStopAndWait({
     onPintarMatriz: pintarMatrizEmisor,
-    onCambiarEstado: actualizarBadgeEstadoEmisor,
-    onActualizarProgreso: actualizarBarraProgresoEmisor,
-    onRegistrarLog: registrarEventoLog,
+    onCambiarEstado: actualizarEstadoEmisor,
     onActualizarTelemetria: function () {
       if (gestorEmisor.velocidadUtilBps > 0) {
-        ultimaVelocidadUtilBps = gestorEmisor.velocidadUtilBps;
+        ultimaVelocidadBps = gestorEmisor.velocidadUtilBps;
       }
-      actualizarPanelTelemetria();
+      actualizarMetricasDom();
     },
     onFinalizar: function () {
-      dom.botonEnviar.disabled = false;
-      dom.botonDetener.disabled = true;
-      dom.entradaMensaje.disabled = false;
+      botonEnviar.textContent = "Enviar";
+      entradaMensaje.disabled = false;
     }
   });
 
   const gestorReceptor = new CapaEnlace.GestorReceptorStopAndWait({
-    onCambiarEstado: actualizarBadgeEstadoReceptor,
-    onActualizarMensaje: function (textoDecodificado) {
-      dom.salidaMensajeRecibido.value = textoDecodificado;
+    onActualizarMensaje: function (texto) {
+      textoRecibido.textContent = texto;
     },
-    onEnviarAck: mostrarDestelloAckVisual,
-    onRegistrarLog: registrarEventoLog,
+    onEnviarAck: mostrarDestelloAck,
     onActualizarTelemetria: function () {
       if (gestorReceptor.velocidadRecepcionBps > 0) {
-        ultimaVelocidadUtilBps = gestorReceptor.velocidadRecepcionBps;
+        ultimaVelocidadBps = gestorReceptor.velocidadRecepcionBps;
       }
-      actualizarPanelTelemetria();
+      actualizarMetricasDom();
     }
   });
 
   // ==========================================================================
-  // 4. CONSTRUCCIÓN Y ACTUALIZACIÓN DE LA MATRIZ 4x4 DEL EMISOR
+  // 4. MATRIZ ÓPTICA 4x4 DEL EMISOR (BLANCO #FFFFFF / NEGRO #000000)
   // ==========================================================================
 
-  /**
-   * Crea dinámicamente las 16 celdas <div> dentro de #matriz-emisor y las
-   * inicializa en estado REPOSO (esquinas de calibración activas).
-   */
-  function inicializarMatrizEmisor() {
-    dom.matrizEmisor.innerHTML = "";
-    celdasDomMatriz.length = 0;
+  /** Crea las 16 celdas de la matriz y muestra el patrón inicial REPOSO. */
+  function inicializarMatriz() {
+    matrizEmisor.innerHTML = "";
+    celdasMatriz.length = 0;
 
     for (let i = 0; i < CapaFisica.TOTAL_CELDAS; i++) {
       const celda = document.createElement("div");
-      celda.className = "celda-matriz celda-bit-0";
-      celda.dataset.indice = String(i);
-      celda.title = obtenerDescripcionCelda(i);
-
-      dom.matrizEmisor.appendChild(celda);
-      celdasDomMatriz.push(celda);
+      celda.className = "celda-bit-0";
+      matrizEmisor.appendChild(celda);
+      celdasMatriz.push(celda);
     }
 
-    // Estado inicial REPOSO: Celda 0 blanca y Celda 12 negra para alinear las cámaras
     pintarMatrizEmisor(CapaEnlace.obtenerMatrizReposo());
   }
 
-  /**
-   * Devuelve una etiqueta pedagógica (tooltip) explicando la función de cada celda.
-   */
-  function obtenerDescripcionCelda(indice) {
-    if (indice === CapaFisica.INDICE_REFERENCIA_BLANCO) {
-      return "Celda 0: Referencia de Blanco fija (siempre 1)";
-    }
-    if (indice === CapaFisica.INDICE_REFERENCIA_NEGRO) {
-      return "Celda 12: Referencia de Negro fija (siempre 0)";
-    }
-    if (indice === CapaFisica.INDICE_BIT_SECUENCIA) {
-      return "Celda 3: Bit de Secuencia / Reloj (alterna 0/1 en cada trama)";
-    }
-    if (indice === CapaFisica.INDICE_BIT_PARIDAD) {
-      return "Celda 15: Bit de Paridad Par (control de errores)";
-    }
-    const posicionDato = CapaFisica.INDICES_CELDAS_DATOS.indexOf(indice);
-    return `Celda ${indice}: Bit de datos #${posicionDato + 1} de 12`;
-  }
-
-  /**
-   * Actualiza instantáneamente el color (Negro=0 / Blanco=1) de las 16 celdas.
-   *
-   * ENTRADAS:
-   * - arreglo16Bits (number[]): Arreglo de 16 ceros o unos generado por CapaEnlace.
-   */
-  function pintarMatrizEmisor(arreglo16Bits) {
+  /** Aplica el arreglo de 16 bits (0=negro, 1=blanco) sobre las celdas. */
+  function pintarMatrizEmisor(bits16) {
     for (let i = 0; i < CapaFisica.TOTAL_CELDAS; i++) {
-      const celda = celdasDomMatriz[i];
-      if (!celda) {
-        continue;
-      }
-
-      if (arreglo16Bits[i] === 1) {
-        celda.classList.remove("celda-bit-0");
-        celda.classList.add("celda-bit-1");
-      } else {
-        celda.classList.remove("celda-bit-1");
-        celda.classList.add("celda-bit-0");
-      }
+      celdasMatriz[i].className = bits16[i] === 1 ? "celda-bit-1" : "celda-bit-0";
     }
   }
 
-  // ==========================================================================
-  // 5. CONFIRMACIÓN VISUAL ACK (CUADRADO GRANDE BLANCO BRILLANTE 400 ms)
-  // ==========================================================================
+  /** Actualiza la etiqueta corta de estado y su atributo semántico para CSS. */
+  function actualizarEstadoEmisor(codigoEstado, textoCorto) {
+    estadoEmisor.textContent = textoCorto;
 
-  /**
-   * Muestra el cuadrado grande Blanco brillante (#FFFFFF) en el centro de la
-   * pantalla durante 400 ms para que la webcam del portátil Emisor lo detecte.
-   *
-   * ENTRADAS:
-   * - duracionMs (number): Duración del destello en milisegundos (por defecto 400 ms).
-   */
-  function mostrarDestelloAckVisual(duracionMs) {
-    const duracion = duracionMs || CapaEnlace.DURACION_ACK_MS;
-
-    if (temporizadorOcultarAck !== null) {
-      clearTimeout(temporizadorOcultarAck);
+    if (codigoEstado === CapaEnlace.ESTADOS_EMISOR.ESPERANDO_ACK) {
+      estadoEmisor.dataset.estado = "ack";
+    } else if (codigoEstado === CapaEnlace.ESTADOS_EMISOR.RETRANSMITIENDO) {
+      estadoEmisor.dataset.estado = "retransmitiendo";
+    } else if (codigoEstado === CapaEnlace.ESTADOS_EMISOR.COMPLETADO) {
+      estadoEmisor.dataset.estado = "completado";
+    } else if (codigoEstado === CapaEnlace.ESTADOS_EMISOR.REPOSO) {
+      estadoEmisor.dataset.estado = "reposo";
+    } else {
+      estadoEmisor.dataset.estado = "enviando";
     }
+  }
 
-    dom.overlayAck.classList.remove("oculto");
-
-    temporizadorOcultarAck = setTimeout(function () {
-      dom.overlayAck.classList.add("oculto");
-      temporizadorOcultarAck = null;
-    }, duracion);
+  /** Muestra el cuadrado blanco brillante ACK durante 400 ms usando CSS puro. */
+  function mostrarDestelloAck(duracionMs) {
+    if (temporizadorAck !== null) {
+      clearTimeout(temporizadorAck);
+    }
+    document.body.classList.add("ack-activo");
+    temporizadorAck = setTimeout(function () {
+      document.body.classList.remove("ack-activo");
+      temporizadorAck = null;
+    }, duracionMs || CapaEnlace.DURACION_ACK_MS);
   }
 
   // ==========================================================================
-  // 6. MANEJO DE WEBCAM (getUserMedia) Y BUCLE DE VISIÓN ARTIFICIAL EN CANVAS
+  // 5. WEBCAM, LECTURA DE BRILLOS Y CUADRÍCULA SUPERPUESTA EN <canvas>
   // ==========================================================================
 
-  /**
-   * Enciende o apaga la cámara del portátil Receptor/Emisor.
-   */
-  async function alternarWebcam() {
-    if (flujoWebcamActivo !== null) {
-      detenerWebcam();
+  /** Dibuja un aviso limpio en el canvas cuando la cámara todavía no está activa. */
+  function dibujarAvisoCamara(mensaje) {
+    ctxGuia.clearRect(0, 0, canvasGuia.width, canvasGuia.height);
+    ctxGuia.fillStyle = "rgba(255, 255, 255, 0.55)";
+    ctxGuia.font = "500 15px -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif";
+    ctxGuia.textAlign = "center";
+    ctxGuia.textBaseline = "middle";
+    ctxGuia.fillText(mensaje, canvasGuia.width / 2, canvasGuia.height / 2);
+  }
+
+  /** Solicita acceso a la webcam con getUserMedia() y arranca el bucle de lectura. */
+  async function activarWebcam() {
+    if (camaraActiva) {
       return;
     }
 
-    // Verificamos compatibilidad y contexto seguro (HTTPS o localhost)
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      registrarEventoLog(
-        "CÁMARA",
-        "No se puede acceder a getUserMedia(). Abre la aplicación desde http://localhost o HTTPS (ej. GitHub Pages).",
-        "error"
-      );
+      dibujarAvisoCamara("Requiere HTTPS o localhost para usar la webcam");
       return;
     }
 
     try {
-      dom.botonCamara.disabled = true;
-      dom.botonCamara.textContent = "Iniciando cámara...";
-
-      flujoWebcamActivo = await navigator.mediaDevices.getUserMedia({
-        video: {
-          facingMode: "user",
-          width: { ideal: 640 },
-          height: { ideal: 480 }
-        },
+      const flujo = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: "user", width: { ideal: 640 }, height: { ideal: 480 } },
         audio: false
       });
 
-      dom.videoWebcam.srcObject = flujoWebcamActivo;
-      await dom.videoWebcam.play();
+      videoWebcam.srcObject = flujo;
+      await videoWebcam.play();
 
-      // Ajustamos la resolución interna del canvas al tamaño real del vídeo capturado
-      if (dom.videoWebcam.videoWidth > 0 && dom.videoWebcam.videoHeight > 0) {
-        dom.canvasReceptor.width = dom.videoWebcam.videoWidth;
-        dom.canvasReceptor.height = dom.videoWebcam.videoHeight;
-      }
+      const ancho = videoWebcam.videoWidth || 640;
+      const alto = videoWebcam.videoHeight || 480;
 
-      dom.avisoCamaraApagada.classList.add("oculto");
-      dom.botonCamara.textContent = "Detener Webcam";
-      dom.botonCamara.disabled = false;
+      canvasGuia.width = ancho;
+      canvasGuia.height = alto;
+      canvasMuestreo.width = ancho;
+      canvasMuestreo.height = alto;
+      visorCamara.style.aspectRatio = `${ancho} / ${alto}`;
 
-      registrarEventoLog(
-        "CÁMARA",
-        `Webcam activada (${dom.canvasReceptor.width}x${dom.canvasReceptor.height}). Alinea la matriz 4x4 del otro portátil con la cuadrícula.`,
-        "exito"
-      );
-
-      // Arrancamos el bucle continuo de análisis fotograma a fotograma
-      idBucleAnimacion = requestAnimationFrame(bucleProcesamientoVideo);
+      camaraActiva = true;
+      requestAnimationFrame(bucleLecturaOptica);
     } catch (error) {
-      flujoWebcamActivo = null;
-      dom.botonCamara.textContent = "Activar Webcam";
-      dom.botonCamara.disabled = false;
-      registrarEventoLog(
-        "CÁMARA",
-        `Error al abrir la webcam: ${error.message}. Revisa los permisos del navegador.`,
-        "error"
-      );
+      dibujarAvisoCamara("Haz clic aquí para permitir acceso a la webcam");
     }
   }
 
   /**
-   * Libera la webcam y detiene el bucle de procesamiento de vídeo.
+   * Bucle continuo (~30-60 FPS):
+   * 1) Copia el fotograma del <video> en el canvas interno de muestreo.
+   * 2) Lee los 16 brillos y calcula el umbral dinámico Blanco/Negro (Capa Física).
+   * 3) Entrega la lectura al Receptor y el brillo central al Emisor (Capa de Enlace).
+   * 4) Dibuja únicamente la cuadrícula y los 16 puntos verde (1) / rojo (0) en <canvas>.
    */
-  function detenerWebcam() {
-    if (idBucleAnimacion !== null) {
-      cancelAnimationFrame(idBucleAnimacion);
-      idBucleAnimacion = null;
-    }
-
-    if (flujoWebcamActivo !== null) {
-      const pistas = flujoWebcamActivo.getTracks();
-      for (let i = 0; i < pistas.length; i++) {
-        pistas[i].stop();
-      }
-      flujoWebcamActivo = null;
-    }
-
-    dom.videoWebcam.srcObject = null;
-    contextoCanvas.clearRect(0, 0, dom.canvasReceptor.width, dom.canvasReceptor.height);
-    dom.avisoCamaraApagada.classList.remove("oculto");
-    dom.botonCamara.textContent = "Activar Webcam";
-
-    registrarEventoLog("CÁMARA", "Webcam detenida.", "info");
-  }
-
-  /**
-   * Bucle principal ejecutado en cada fotograma de la webcam (~30-60 FPS):
-   * 1. Pinta el fotograma del vídeo en el <canvas>.
-   * 2. Lee los 16 brillos de la matriz 4x4 (ANTES de dibujar líneas/puntos encima).
-   * 3. Decodifica los 16 bits con el umbral dinámico de CapaFisica.
-   * 4. Entrega la lectura a CapaEnlace (Receptor) y, si estamos esperando ACK,
-   *    entrega el brillo central a CapaEnlace (Emisor).
-   * 5. Dibuja la cuadrícula de alineación y los puntos VERDE (1) / ROJO (0).
-   */
-  function bucleProcesamientoVideo(ahoraMs) {
-    if (flujoWebcamActivo === null) {
+  function bucleLecturaOptica(ahoraMs) {
+    if (!camaraActiva) {
       return;
     }
 
-    const ancho = dom.canvasReceptor.width;
-    const alto = dom.canvasReceptor.height;
+    const ancho = canvasMuestreo.width;
+    const alto = canvasMuestreo.height;
 
-    // 1. Pintamos la imagen en bruto de la webcam (con inversión horizontal si el usuario marcó "Espejo")
-    contextoCanvas.save();
-    if (dom.checkboxEspejo.checked) {
-      contextoCanvas.translate(ancho, 0);
-      contextoCanvas.scale(-1, 1);
-    }
-    contextoCanvas.drawImage(dom.videoWebcam, 0, 0, ancho, alto);
-    contextoCanvas.restore();
+    ctxMuestreo.drawImage(videoWebcam, 0, 0, ancho, alto);
 
-    // 2. Calculamos las coordenadas exactas de las 16 celdas y muestreamos sus brillos (0-255)
-    const porcentajeTamano = Number(dom.deslizadorTamanoGuia.value);
-    const geometria = CapaFisica.calcularCoordenadasCuadricula(ancho, alto, porcentajeTamano);
-    const listaBrillos = CapaFisica.leerBrillosMatriz4x4(contextoCanvas, ancho, alto, geometria);
+    const geometria = CapaFisica.calcularCoordenadasCuadricula(ancho, alto, PORCENTAJE_GUIA_LECTURA);
+    const brillos = CapaFisica.leerBrillosMatriz4x4(ctxMuestreo, ancho, alto, geometria);
+    const lectura = CapaFisica.decodificarMatrizDesdeBrillos(brillos);
 
-    // 3. Aplicamos autocalibración dinámica Blanco/Negro en Capa Física
-    const lecturaFisica = CapaFisica.decodificarMatrizDesdeBrillos(listaBrillos);
+    calibracionFisica.brilloBlanco = lectura.brilloBlanco;
+    calibracionFisica.brilloNegro = lectura.brilloNegro;
+    calibracionFisica.umbral = lectura.umbral;
 
-    // Guardamos los datos de calibración para la telemetría y el informe CSV
-    ultimaTelemetriaFisica.brilloBlanco = lecturaFisica.brilloBlanco;
-    ultimaTelemetriaFisica.brilloNegro = lecturaFisica.brilloNegro;
-    ultimaTelemetriaFisica.umbral = lecturaFisica.umbral;
-    ultimaTelemetriaFisica.contraste = lecturaFisica.contraste;
-    ultimaTelemetriaFisica.senalValida = lecturaFisica.senalValida;
-
-    // 4A. Medimos el brillo central y lo enviamos al Emisor (mantiene línea base oscura y detecta ACK)
-    const emisorEsperandoAck = gestorEmisor.estaEsperandoAck();
-    const brilloCentral = CapaFisica.calcularBrilloZonaCentral(contextoCanvas, ancho, alto);
+    // Detección de ACK en el Emisor + decodificación de tramas en el Receptor
+    const brilloCentral = CapaFisica.calcularBrilloZonaCentral(ctxMuestreo, ancho, alto);
     gestorEmisor.notificarBrilloCentralWebcam(brilloCentral);
+    gestorReceptor.procesarLecturaMatriz(lectura, ahoraMs);
 
-    // 4B. Entregamos la lectura física al Receptor de Capa de Enlace
-    gestorReceptor.procesarLecturaMatriz(lecturaFisica, ahoraMs);
+    // Superposición limpia sobre el <video>
+    dibujarCuadriculaAlineacion(geometria, lectura);
 
-    // 5. Dibujamos sobre el vídeo la cuadrícula 4x4 y los 16 puntitos verde (1) / rojo (0)
-    dibujarGuiaSuperpuesta(geometria, lecturaFisica, emisorEsperandoAck);
-
-    // 6. Refrescamos las cifras de brillo en la interfaz cada 100 ms (evita parpadeo visual)
-    if (ahoraMs - tiempoUltimoRefrescoBrilloMs >= 100) {
-      tiempoUltimoRefrescoBrilloMs = ahoraMs;
-      actualizarMetricasBrilloDom();
-    }
-
-    idBucleAnimacion = requestAnimationFrame(bucleProcesamientoVideo);
+    requestAnimationFrame(bucleLecturaOptica);
   }
 
-  /**
-   * Superpone en el <canvas> la guía visual de alineación:
-   * - Marco exterior y divisiones de la cuadrícula 4x4.
-   * - Etiquetas pequeñas en las 4 esquinas especiales (B, SEQ, N, PAR).
-   * - Punto VERDE (#22c55e) en cada celda leída como '1' y ROJO (#ef4444) en cada '0'.
-   * - Recuadro discontinuo cian en el centro cuando el Emisor busca un destello ACK.
-   */
-  function dibujarGuiaSuperpuesta(geometria, lecturaFisica, emisorEsperandoAck) {
-    const origenX = geometria.origenX;
-    const origenY = geometria.origenY;
+  /** Dibuja sobre el canvas transparente la rejilla 4x4 y puntos verde (1) / rojo (0). */
+  function dibujarCuadriculaAlineacion(geometria, lectura) {
+    const x0 = geometria.origenX;
+    const y0 = geometria.origenY;
     const lado = geometria.ladoCuadricula;
-    const tamanoCelda = geometria.tamanoCelda;
+    const paso = geometria.tamanoCelda;
 
-    contextoCanvas.save();
+    ctxGuia.clearRect(0, 0, canvasGuia.width, canvasGuia.height);
 
-    // Marco exterior de la matriz (verde suave si hay buen contraste Blanco/Negro, gris si no)
-    contextoCanvas.strokeStyle = lecturaFisica.senalValida
+    // Marco exterior (cian si hay contraste válido, gris tenue si aún no está alineado)
+    ctxGuia.strokeStyle = lectura.senalValida
       ? "rgba(56, 189, 248, 0.9)"
-      : "rgba(255, 255, 255, 0.55)";
-    contextoCanvas.lineWidth = 2;
-    contextoCanvas.strokeRect(origenX, origenY, lado, lado);
+      : "rgba(255, 255, 255, 0.35)";
+    ctxGuia.lineWidth = 1.5;
+    ctxGuia.strokeRect(x0, y0, lado, lado);
 
-    // Líneas interiores de la cuadrícula 4x4
-    contextoCanvas.strokeStyle = "rgba(255, 255, 255, 0.45)";
-    contextoCanvas.lineWidth = 1;
-    contextoCanvas.beginPath();
+    // Líneas internas de la cuadrícula 4x4
+    ctxGuia.strokeStyle = "rgba(255, 255, 255, 0.25)";
+    ctxGuia.lineWidth = 1;
+    ctxGuia.beginPath();
     for (let i = 1; i < CapaFisica.TAMANO_MATRIZ; i++) {
-      // Línea vertical
-      const x = origenX + i * tamanoCelda;
-      contextoCanvas.moveTo(x, origenY);
-      contextoCanvas.lineTo(x, origenY + lado);
-      // Línea horizontal
-      const y = origenY + i * tamanoCelda;
-      contextoCanvas.moveTo(origenX, y);
-      contextoCanvas.lineTo(origenX + lado, y);
+      ctxGuia.moveTo(x0 + i * paso, y0);
+      ctxGuia.lineTo(x0 + i * paso, y0 + lado);
+      ctxGuia.moveTo(x0, y0 + i * paso);
+      ctxGuia.lineTo(x0 + lado, y0 + i * paso);
     }
-    contextoCanvas.stroke();
+    ctxGuia.stroke();
 
-    // Dibujamos los 16 puntos exactos de lectura: VERDE = 1, ROJO = 0
+    // 16 puntos de lectura: verde = 1 (blanco), rojo = 0 (negro)
     for (let i = 0; i < geometria.centrosCeldas.length; i++) {
       const punto = geometria.centrosCeldas[i];
-      const bitLeido = lecturaFisica.bitsMatriz[i];
+      const bit = lectura.bitsMatriz[i];
 
-      // Círculo de estado (verde para 1, rojo para 0)
-      contextoCanvas.beginPath();
-      contextoCanvas.arc(punto.x, punto.y, 7, 0, Math.PI * 2);
-      contextoCanvas.fillStyle = bitLeido === 1 ? "#22c55e" : "#ef4444";
-      contextoCanvas.fill();
-      contextoCanvas.lineWidth = 2;
-      contextoCanvas.strokeStyle = "#0b0d12";
-      contextoCanvas.stroke();
-
-      // Pequeña etiqueta identificativa en las 4 esquinas de calibración/control
-      const etiquetaEsquina = obtenerEtiquetaEsquinaCanvas(i);
-      if (etiquetaEsquina !== "") {
-        contextoCanvas.font = "bold 11px Consolas, monospace";
-        contextoCanvas.fillStyle = "#38bdf8";
-        contextoCanvas.textAlign = "left";
-        contextoCanvas.textBaseline = "top";
-        const celdaX = origenX + punto.columna * tamanoCelda + 4;
-        const celdaY = origenY + punto.fila * tamanoCelda + 4;
-        contextoCanvas.fillText(etiquetaEsquina, celdaX, celdaY);
-      }
+      ctxGuia.beginPath();
+      ctxGuia.arc(punto.x, punto.y, 5.5, 0, Math.PI * 2);
+      ctxGuia.fillStyle = bit === 1 ? "#30d158" : "#ff453a";
+      ctxGuia.fill();
+      ctxGuia.lineWidth = 1.5;
+      ctxGuia.strokeStyle = "#000000";
+      ctxGuia.stroke();
     }
 
-    // Si el Emisor está esperando confirmación ACK, resaltamos la zona central analizada
-    if (emisorEsperandoAck) {
-      const ancho = dom.canvasReceptor.width;
-      const alto = dom.canvasReceptor.height;
-      const anchoZona = ancho * 0.4;
-      const altoZona = alto * 0.4;
-      const zonaX = (ancho - anchoZona) / 2;
-      const zonaY = (alto - altoZona) / 2;
-
-      contextoCanvas.setLineDash([6, 4]);
-      contextoCanvas.strokeStyle = "#f59e0b";
-      contextoCanvas.lineWidth = 2;
-      contextoCanvas.strokeRect(zonaX, zonaY, anchoZona, altoZona);
-
-      contextoCanvas.setLineDash([]);
-      contextoCanvas.font = "bold 12px Segoe UI, sans-serif";
-      contextoCanvas.fillStyle = "#fcd34d";
-      contextoCanvas.textAlign = "center";
-      contextoCanvas.fillText("ESPERANDO DESTELLO ACK", ancho / 2, zonaY - 8);
-    }
-
-    contextoCanvas.restore();
-  }
-
-  /**
-   * Devuelve una etiqueta corta para marcar visualmente las 4 esquinas clave en el canvas.
-   */
-  function obtenerEtiquetaEsquinaCanvas(indice) {
-    if (indice === CapaFisica.INDICE_REFERENCIA_BLANCO) return "B(1)";
-    if (indice === CapaFisica.INDICE_REFERENCIA_NEGRO) return "N(0)";
-    if (indice === CapaFisica.INDICE_BIT_SECUENCIA) return "SEQ";
-    if (indice === CapaFisica.INDICE_BIT_PARIDAD) return "PAR";
-    return "";
+    // Marcas mínimas en las 4 esquinas de referencia y control
+    ctxGuia.font = "600 10px ui-monospace, SFMono-Regular, Consolas, monospace";
+    ctxGuia.fillStyle = "rgba(255, 255, 255, 0.78)";
+    ctxGuia.textAlign = "left";
+    ctxGuia.textBaseline = "top";
+    ctxGuia.fillText("B", x0 + 5, y0 + 5);
+    ctxGuia.fillText("SEQ", x0 + 3 * paso + 5, y0 + 5);
+    ctxGuia.fillText("N", x0 + 5, y0 + 3 * paso + 5);
+    ctxGuia.fillText("PAR", x0 + 3 * paso + 5, y0 + 3 * paso + 5);
   }
 
   // ==========================================================================
-  // 7. ACTUALIZACIÓN DE ESTADOS, BARRA DE PROGRESO, LOG Y TELEMETRÍA
+  // 6. TELEMETRÍA EN LÍNEA Y DESCARGA DE INFORME (.CSV)
   // ==========================================================================
 
-  /**
-   * Actualiza la insignia de estado del Emisor con el color adecuado.
-   */
-  function actualizarBadgeEstadoEmisor(codigoEstado, textoVisible) {
-    dom.badgeEstadoEmisor.textContent = textoVisible;
-    dom.badgeEstadoEmisor.className = "badge-estado";
-
-    if (codigoEstado === CapaEnlace.ESTADOS_EMISOR.REPOSO) {
-      dom.badgeEstadoEmisor.classList.add("estado-reposo");
-    } else if (codigoEstado === CapaEnlace.ESTADOS_EMISOR.ESPERANDO_ACK) {
-      dom.badgeEstadoEmisor.classList.add("estado-espera-ack");
-    } else if (codigoEstado === CapaEnlace.ESTADOS_EMISOR.RETRANSMITIENDO) {
-      dom.badgeEstadoEmisor.classList.add("estado-retransmitiendo");
-    } else if (codigoEstado === CapaEnlace.ESTADOS_EMISOR.COMPLETADO) {
-      dom.badgeEstadoEmisor.classList.add("estado-completado");
-    } else {
-      dom.badgeEstadoEmisor.classList.add("estado-activo");
-    }
+  /** Refresca las 3 métricas en línea: Bits/s, Errores y Reenvíos. */
+  function actualizarMetricasDom() {
+    metricaVelocidad.textContent = ultimaVelocidadBps.toFixed(1);
+    metricaErrores.textContent = String(gestorReceptor.tramasCorruptasDescartadas);
+    metricaReenvios.textContent = String(gestorEmisor.retransmisiones);
   }
 
-  /**
-   * Actualiza la insignia de estado del Receptor.
-   */
-  function actualizarBadgeEstadoReceptor(codigoEstado, textoVisible) {
-    dom.badgeEstadoReceptor.textContent = textoVisible;
-    dom.badgeEstadoReceptor.className = "badge-estado";
+  /** Genera y descarga el informe completo en formato CSV (compatible con Excel). */
+  function descargarInformeCsv() {
+    const fecha = new Date().toISOString();
+    const blanco = calibracionFisica.brilloBlanco !== null ? calibracionFisica.brilloBlanco.toFixed(1) : "N/A";
+    const negro = calibracionFisica.brilloNegro !== null ? calibracionFisica.brilloNegro.toFixed(1) : "N/A";
+    const umbral = calibracionFisica.umbral !== null ? calibracionFisica.umbral.toFixed(1) : "N/A";
+    const textoLimpio = (textoRecibido.textContent || "").replace(/"/g, '""');
 
-    if (codigoEstado === CapaEnlace.ESTADOS_RECEPTOR.RECIBIENDO) {
-      dom.badgeEstadoReceptor.classList.add("estado-activo");
-    } else {
-      dom.badgeEstadoReceptor.classList.add("estado-reposo");
-    }
-  }
+    const filas = [
+      ["Metrica", "Valor"],
+      ["Fecha", fecha],
+      ["Tiempo por pulso (ms)", gestorEmisor.tiempoPulsoMs],
+      ["Velocidad util real (Bits/s)", ultimaVelocidadBps.toFixed(2)],
+      ["Tramas enviadas", gestorEmisor.tramasEnviadas],
+      ["Tramas recibidas correctamente", gestorReceptor.tramasRecibidasOk],
+      ["Errores descartados por paridad", gestorReceptor.tramasCorruptasDescartadas],
+      ["Reenvios (Retransmisiones ARQ)", gestorEmisor.retransmisiones],
+      ["Brillo Blanco referencia - Celda 0 (0-255)", blanco],
+      ["Brillo Negro referencia - Celda 12 (0-255)", negro],
+      ["Umbral dinamico calculado (0-255)", umbral],
+      ["Mensaje recibido", `"${textoLimpio}"`]
+    ];
 
-  /**
-   * Actualiza la barra de progreso y el contador de tramas del Emisor.
-   */
-  function actualizarBarraProgresoEmisor(tramasCompletadas, totalTramas, descripcion) {
-    let porcentaje = 0;
-    if (totalTramas > 0) {
-      porcentaje = Math.min(100, Math.round((tramasCompletadas / totalTramas) * 100));
-    }
+    const contenido = "\uFEFF" + filas.map((f) => f.join(",")).join("\r\n");
+    const blob = new Blob([contenido], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
 
-    dom.textoProgresoEmisor.textContent = descripcion;
-    dom.porcentajeProgresoEmisor.textContent = `${porcentaje}%`;
-    dom.barraProgresoRelleno.style.width = `${porcentaje}%`;
-    dom.barraProgresoAria.setAttribute("aria-valuenow", String(porcentaje));
-  }
+    const enlace = document.createElement("a");
+    enlace.href = url;
+    enlace.download = `informe_lifi_${fecha.slice(0, 19).replace(/[:T]/g, "-")}.csv`;
+    document.body.appendChild(enlace);
+    enlace.click();
+    document.body.removeChild(enlace);
 
-  /**
-   * Añade una línea con hora exacta al Log de Eventos y la guarda para el CSV.
-   */
-  function registrarEventoLog(origen, mensaje, tipo) {
-    const ahora = new Date();
-    const horaTexto = ahora.toTimeString().slice(0, 8);
-    const tipoValido = tipo || "info";
-
-    // Guardamos en memoria para el informe CSV
-    historialEventosCsv.push({
-      hora: horaTexto,
-      origen: origen,
-      tipo: tipoValido.toUpperCase(),
-      mensaje: mensaje
-    });
-
-    // Creamos el elemento visual en el contenedor de log
-    const linea = document.createElement("div");
-    linea.className = `linea-log log-${tipoValido}`;
-
-    const spanHora = document.createElement("span");
-    spanHora.className = "log-hora";
-    spanHora.textContent = horaTexto;
-
-    const spanOrigen = document.createElement("span");
-    spanOrigen.className = "log-origen";
-    spanOrigen.textContent = `[${origen}]`;
-
-    const spanTexto = document.createElement("span");
-    spanTexto.textContent = mensaje;
-
-    linea.appendChild(spanHora);
-    linea.appendChild(spanOrigen);
-    linea.appendChild(spanTexto);
-
-    dom.contenedorLog.appendChild(linea);
-
-    // Mantenemos un máximo razonable de 200 líneas visibles en pantalla
-    while (dom.contenedorLog.children.length > 200) {
-      dom.contenedorLog.removeChild(dom.contenedorLog.firstChild);
-    }
-
-    // Desplazamiento automático al último evento
-    dom.contenedorLog.scrollTop = dom.contenedorLog.scrollHeight;
-  }
-
-  /**
-   * Actualiza los contadores numéricos de telemetría de Capa de Enlace y rendimiento.
-   */
-  function actualizarPanelTelemetria() {
-    dom.metricaPulso.textContent = `${gestorEmisor.tiempoPulsoMs} ms`;
-    dom.metricaVelocidad.textContent = `${ultimaVelocidadUtilBps.toFixed(2)} bps`;
-    dom.metricaTramasEnviadas.textContent = String(gestorEmisor.tramasEnviadas);
-    dom.metricaTramasRecibidas.textContent = String(gestorReceptor.tramasRecibidasOk);
-    dom.metricaTramasCorruptas.textContent = String(gestorReceptor.tramasCorruptasDescartadas);
-    dom.metricaRetransmisiones.textContent = String(gestorEmisor.retransmisiones);
-    actualizarMetricasBrilloDom();
-  }
-
-  /**
-   * Actualiza en pantalla los tres indicadores de autocalibración de brillo (0-255).
-   */
-  function actualizarMetricasBrilloDom() {
-    if (ultimaTelemetriaFisica.brilloBlanco === null) {
-      dom.metricaBrilloBlanco.textContent = "---";
-      dom.metricaBrilloNegro.textContent = "---";
-      dom.metricaUmbral.textContent = "---";
-      return;
-    }
-
-    dom.metricaBrilloBlanco.textContent = ultimaTelemetriaFisica.brilloBlanco.toFixed(1);
-    dom.metricaBrilloNegro.textContent = ultimaTelemetriaFisica.brilloNegro.toFixed(1);
-    dom.metricaUmbral.textContent = ultimaTelemetriaFisica.umbral.toFixed(1);
-  }
-
-  // ==========================================================================
-  // 8. EXPORTACIÓN DEL INFORME DE TELEMETRÍA A ARCHIVO (.CSV)
-  // ==========================================================================
-
-  /**
-   * Escapa correctamente un campo de texto para cumplir el estándar RFC 4180 de CSV.
-   */
-  function escaparCampoCsv(valor) {
-    const texto = String(valor === null || valor === undefined ? "" : valor);
-    if (texto.includes(",") || texto.includes('"') || texto.includes("\n")) {
-      return `"${texto.replace(/"/g, '""')}"`;
-    }
-    return texto;
-  }
-
-  /**
-   * Genera y descarga un archivo .CSV completo con todas las métricas exigidas
-   * para la defensa académica + el registro cronológico de eventos de red.
-   */
-  function descargarInformeCSV() {
-    const fechaIso = new Date().toISOString();
-    const modoProtocolo = gestorEmisor.modoSimplex
-      ? "Modo sin ACK (Simplex)"
-      : "Stop-and-Wait ARQ (con ACK)";
-
-    const brilloBlancoTxt =
-      ultimaTelemetriaFisica.brilloBlanco !== null
-        ? ultimaTelemetriaFisica.brilloBlanco.toFixed(2)
-        : "N/A";
-    const brilloNegroTxt =
-      ultimaTelemetriaFisica.brilloNegro !== null
-        ? ultimaTelemetriaFisica.brilloNegro.toFixed(2)
-        : "N/A";
-    const umbralTxt =
-      ultimaTelemetriaFisica.umbral !== null
-        ? ultimaTelemetriaFisica.umbral.toFixed(2)
-        : "N/A";
-
-    const filas = [];
-
-    // Sección 1: Resumen de Telemetría
-    filas.push(["=== INFORME DE TELEMETRIA LI-FI VISUAL (BLANCO Y NEGRO) ===", ""]);
-    filas.push(["Fecha y hora de exportacion", fechaIso]);
-    filas.push(["Protocolo de Capa de Enlace", modoProtocolo]);
-    filas.push(["Tiempo por pulso (ms)", gestorEmisor.tiempoPulsoMs]);
-    filas.push(["Timeout ACK configurado (ms)", gestorEmisor.timeoutAckMs]);
-    filas.push(["Velocidad real alcanzada (bps utiles)", ultimaVelocidadUtilBps.toFixed(2)]);
-    filas.push(["Tramas enviadas", gestorEmisor.tramasEnviadas]);
-    filas.push(["Tramas recibidas correctamente", gestorReceptor.tramasRecibidasOk]);
-    filas.push(["Tramas corruptas descartadas por bit de paridad", gestorReceptor.tramasCorruptasDescartadas]);
-    filas.push(["Retransmisiones realizadas", gestorEmisor.retransmisiones]);
-    filas.push(["Brillo Blanco de referencia - Celda 0 (0-255)", brilloBlancoTxt]);
-    filas.push(["Brillo Negro de referencia - Celda 12 (0-255)", brilloNegroTxt]);
-    filas.push(["Umbral dinamico calculado (0-255)", umbralTxt]);
-    filas.push(["Mensaje decodificado actual", dom.salidaMensajeRecibido.value]);
-    filas.push([]);
-
-    // Sección 2: Log cronológico de eventos
-    filas.push(["=== REGISTRO CRONOLOGICO DE EVENTOS ===", "", "", ""]);
-    filas.push(["Hora", "Origen", "Nivel", "Descripcion"]);
-
-    for (let i = 0; i < historialEventosCsv.length; i++) {
-      const evento = historialEventosCsv[i];
-      filas.push([evento.hora, evento.origen, evento.tipo, evento.mensaje]);
-    }
-
-    // Construimos el contenido CSV con BOM UTF-8 (\uFEFF) para que Excel muestre bien tildes y ñ
-    const contenidoCsv =
-      "\uFEFF" +
-      filas
-        .map(function (fila) {
-          return fila.map(escaparCampoCsv).join(",");
-        })
-        .join("\r\n");
-
-    const blob = new Blob([contenidoCsv], { type: "text/csv;charset=utf-8;" });
-    const urlDescarga = URL.createObjectURL(blob);
-
-    const nombreArchivo = `informe_lifi_${fechaIso.slice(0, 19).replace(/[:T]/g, "-")}.csv`;
-    const enlaceDescarga = document.createElement("a");
-    enlaceDescarga.href = urlDescarga;
-    enlaceDescarga.download = nombreArchivo;
-    document.body.appendChild(enlaceDescarga);
-    enlaceDescarga.click();
-    document.body.removeChild(enlaceDescarga);
-
-    // Liberamos el objeto temporal de memoria
     setTimeout(function () {
-      URL.revokeObjectURL(urlDescarga);
+      URL.revokeObjectURL(url);
     }, 1000);
-
-    registrarEventoLog("TELEMETRÍA", `Informe CSV exportado como "${nombreArchivo}".`, "exito");
   }
 
   // ==========================================================================
-  // 9. ASIGNACIÓN DE EVENTOS DE INTERFAZ Y ARRANQUE INICIAL
+  // 7. EVENTOS DE USUARIO Y ARRANQUE
   // ==========================================================================
 
-  function iniciarEnvioDesdeInterfaz() {
-    const texto = dom.entradaMensaje.value.trim();
-    if (texto.length === 0) {
-      registrarEventoLog("EMISOR", "Introduce algún texto antes de enviar.", "aviso");
+  function alternarEnvio() {
+    if (gestorEmisor.estaTransmitiendo()) {
+      gestorEmisor.detenerTransmision();
       return;
     }
 
-    // Aviso útil si estamos en Stop-and-Wait y el usuario olvidó encender su webcam para leer ACKs
-    if (!gestorEmisor.modoSimplex && flujoWebcamActivo === null) {
-      registrarEventoLog(
-        "AVISO",
-        "La webcam local está apagada: actívala para que el Emisor pueda detectar los ACK del otro portátil (o activa 'Modo sin ACK').",
-        "aviso"
-      );
+    const texto = entradaMensaje.value.trim();
+    if (texto.length === 0) {
+      return;
     }
 
-    const iniciado = gestorEmisor.iniciarTransmision(texto);
-    if (iniciado) {
-      dom.botonEnviar.disabled = true;
-      dom.botonDetener.disabled = false;
-      dom.entradaMensaje.disabled = true;
+    if (gestorEmisor.iniciarTransmision(texto)) {
+      botonEnviar.textContent = "Detener";
+      entradaMensaje.disabled = true;
     }
   }
 
-  function configurarEventosInterfaz() {
-    // Botones de transmisión del Emisor
-    dom.botonEnviar.addEventListener("click", iniciarEnvioDesdeInterfaz);
-    dom.botonDetener.addEventListener("click", function () {
-      gestorEmisor.detenerTransmision();
-    });
+  botonEnviar.addEventListener("click", alternarEnvio);
+  entradaMensaje.addEventListener("keydown", function (evento) {
+    if (evento.key === "Enter" && !gestorEmisor.estaTransmitiendo()) {
+      alternarEnvio();
+    }
+  });
 
-    dom.entradaMensaje.addEventListener("keydown", function (evento) {
-      if (evento.key === "Enter" && !dom.botonEnviar.disabled) {
-        iniciarEnvioDesdeInterfaz();
-      }
-    });
+  deslizadorPulso.addEventListener("input", function () {
+    const ms = Number(deslizadorPulso.value);
+    valorPulso.textContent = `${ms} ms`;
+    gestorEmisor.establecerTiempoPulso(ms);
+    gestorReceptor.establecerTiempoPulsoReferencia(ms);
+  });
 
-    // Deslizador de tiempo por pulso (150 ms - 1000 ms)
-    dom.deslizadorPulso.addEventListener("input", function () {
-      const pulsoMs = Number(dom.deslizadorPulso.value);
-      dom.valorPulso.textContent = `${pulsoMs} ms`;
-      gestorEmisor.establecerTiempoPulso(pulsoMs);
-      gestorReceptor.establecerTiempoPulsoReferencia(pulsoMs);
-      actualizarPanelTelemetria();
-    });
+  visorCamara.addEventListener("click", activarWebcam);
+  botonCsv.addEventListener("click", descargarInformeCsv);
 
-    // Deslizador de timeout ACK (800 ms - 4000 ms)
-    dom.deslizadorTimeout.addEventListener("input", function () {
-      const timeoutMs = Number(dom.deslizadorTimeout.value);
-      dom.valorTimeout.textContent = `${timeoutMs} ms`;
-      gestorEmisor.establecerTimeoutAck(timeoutMs);
-      gestorReceptor.establecerTimeoutAckReferencia(timeoutMs);
-    });
-
-    // Interruptor "Modo sin ACK (Simplex)"
-    dom.interruptorSimplex.addEventListener("change", function () {
-      const modoSimplexActivo = dom.interruptorSimplex.checked;
-      gestorEmisor.establecerModoSimplex(modoSimplexActivo);
-      gestorReceptor.establecerModoSimplex(modoSimplexActivo);
-
-      registrarEventoLog(
-        "PROTOCOLO",
-        modoSimplexActivo
-          ? "Activado Modo sin ACK (Simplex): envío rápido unidireccional sin confirmación."
-          : "Activado Protocolo Stop-and-Wait ARQ: espera confirmación óptica ACK por cada trama.",
-        "info"
-      );
-    });
-
-    // Controles de la webcam y guía de alineación
-    dom.botonCamara.addEventListener("click", alternarWebcam);
-
-    dom.deslizadorTamanoGuia.addEventListener("input", function () {
-      dom.valorTamanoGuia.textContent = `${dom.deslizadorTamanoGuia.value}%`;
-    });
-
-    // Limpieza de texto decodificado y log
-    dom.botonLimpiarRecibido.addEventListener("click", function () {
-      gestorReceptor.limpiarRecepcionActual();
-      registrarEventoLog("RECEPTOR", "Caja de texto decodificado limpiada.", "info");
-    });
-
-    dom.botonLimpiarLog.addEventListener("click", function () {
-      dom.contenedorLog.innerHTML = "";
-      historialEventosCsv.length = 0;
-      registrarEventoLog("SISTEMA", "Log de eventos reiniciado.", "info");
-    });
-
-    // Controles de Telemetría y Exportación CSV
-    dom.botonReiniciarMetricas.addEventListener("click", function () {
-      gestorEmisor.reiniciarMetricas();
-      gestorReceptor.reiniciarMetricas();
-      ultimaVelocidadUtilBps = 0;
-      actualizarPanelTelemetria();
-      registrarEventoLog("TELEMETRÍA", "Contadores de telemetría puestos a cero.", "info");
-    });
-
-    dom.botonDescargarCsv.addEventListener("click", descargarInformeCSV);
-  }
-
-  // Arranque de la aplicación cuando el DOM está listo
-  inicializarMatrizEmisor();
-  configurarEventosInterfaz();
-  actualizarPanelTelemetria();
+  // Arranque inicial
+  inicializarMatriz();
+  actualizarMetricasDom();
+  dibujarAvisoCamara("Haz clic para activar la webcam");
+  activarWebcam();
 })();

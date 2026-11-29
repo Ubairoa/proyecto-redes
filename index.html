@@ -3,261 +3,44 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Li-Fi Visual B/N — Comunicación Óptica Bidireccional (Stop-and-Wait ARQ)</title>
-  <!-- Hoja de estilos principal (tema oscuro de alto contraste para comunicación óptica) -->
+  <title>Li-Fi Visual 4×4</title>
   <link rel="stylesheet" href="style.css" />
 </head>
 <body>
-  <!-- =====================================================================
-       OVERLAY VISUAL DE CONFIRMACIÓN (ACK)
-       Cuando el Receptor valida una trama nueva (paridad correcta y cambio
-       en el bit de secuencia), muestra durante 400 ms este cuadrado grande
-       blanco brillante (#FFFFFF) para provocar una subida brusca de brillo
-       en la cámara del portátil Emisor.
-       ===================================================================== -->
-  <div id="overlay-ack" class="overlay-ack oculto" aria-live="polite">
-    <div class="cuadrado-ack">
-      <span class="texto-ack">ACK</span>
-    </div>
-  </div>
-
-  <!-- =====================================================================
-       CABECERA PRINCIPAL DE LA APLICACIÓN
-       Presenta el título del proyecto y el resumen de la arquitectura en capas.
-       ===================================================================== -->
-  <header class="cabecera">
-    <div class="cabecera-titulo">
-      <h1>Sistema Li-Fi Visual Bidireccional (Blanco y Negro)</h1>
-      <p class="subtitulo">
-        Transmisión óptica pantalla &rarr; webcam &middot; Matriz 4&times;4 autocalibrada &middot; Protocolo Stop-and-Wait ARQ
-      </p>
-    </div>
-    <div class="cabecera-controles-globales">
-      <label class="interruptor-simplex" title="Envía las tramas sin esperar confirmación ACK del otro portátil">
-        <input type="checkbox" id="interruptor-simplex" />
-        <span class="interruptor-deslizador"></span>
-        <span class="interruptor-etiqueta">Modo sin ACK (Simplex)</span>
+  <main>
+    <!-- BLOQUE EMISOR: matriz óptica 4x4, texto, envío, pulso (ms) y estado -->
+    <section id="emisor" aria-label="Emisor óptico">
+      <h1>Emisor</h1>
+      <output id="estado-emisor" data-estado="reposo">REPOSO</output>
+      <div id="matriz-emisor" class="matriz-4x4" role="img" aria-label="Matriz óptica 4 por 4"></div>
+      <input type="text" id="entrada-mensaje" placeholder="Mensaje..." value="Hola Redes!" autocomplete="off" />
+      <button type="button" id="boton-enviar">Enviar</button>
+      <label for="deslizador-pulso">
+        <span id="valor-pulso">300 ms</span>
+        <input type="range" id="deslizador-pulso" min="150" max="1000" step="10" value="300" />
       </label>
-    </div>
-  </header>
-
-  <!-- =====================================================================
-       CONTENIDO PRINCIPAL: DOS PANELES LADO A LADO
-       - Izquierda: Emisor (Capa Física de transmisión + Control Stop-and-Wait)
-       - Derecha:   Receptor (Webcam + Cuadrícula 4x4 + Decodificación + Log)
-       ===================================================================== -->
-  <main class="disposicion-principal">
-
-    <!-- ==================== PANEL IZQUIERDO: EMISOR ==================== -->
-    <section class="panel panel-emisor" aria-label="Panel del Emisor Óptico">
-      <div class="panel-cabecera">
-        <h2>Panel Emisor (Transmisor Óptico)</h2>
-        <span id="badge-estado-emisor" class="badge-estado estado-reposo">REPOSO</span>
-      </div>
-
-      <!-- Matriz óptica 4x4: 16 celdas en blanco (#FFFFFF) y negro (#000000).
-           NO se coloca texto dentro de las celdas para no alterar el brillo
-           medio medido por la webcam del portátil receptor. -->
-      <div class="contenedor-matriz-optica">
-        <div id="matriz-emisor" class="matriz-4x4" role="img" aria-label="Matriz óptica 4 por 4 en blanco y negro">
-          <!-- Las 16 celdas (índices 0 a 15) se generan desde app.js -->
-        </div>
-      </div>
-
-      <!-- Leyenda pedagógica fuera de la matriz para facilitar la defensa en clase -->
-      <div class="leyenda-matriz" aria-label="Distribución fija de las 16 celdas">
-        <span class="etiqueta-leyenda"><strong class="punto-leyenda blanco"></strong> Celda 0: Ref. Blanco (1)</span>
-        <span class="etiqueta-leyenda"><strong class="punto-leyenda negro"></strong> Celda 12: Ref. Negro (0)</span>
-        <span class="etiqueta-leyenda"><strong class="punto-leyenda secuencia"></strong> Celda 3: Secuencia (Reloj)</span>
-        <span class="etiqueta-leyenda"><strong class="punto-leyenda paridad"></strong> Celda 15: Paridad Par</span>
-        <span class="etiqueta-leyenda"><strong class="punto-leyenda datos"></strong> 12 celdas: Datos útiles</span>
-      </div>
-
-      <!-- Barra de progreso de envío de tramas -->
-      <div class="bloque-progreso">
-        <div class="progreso-cabecera">
-          <span id="texto-progreso-emisor">Listo para transmitir (0 / 0 tramas)</span>
-          <span id="porcentaje-progreso-emisor">0%</span>
-        </div>
-        <div class="barra-progreso-fondo" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="barra-progreso-aria">
-          <div id="barra-progreso-relleno" class="barra-progreso-relleno" style="width: 0%;"></div>
-        </div>
-      </div>
-
-      <!-- Campo de texto del mensaje y botones de envío -->
-      <div class="bloque-formulario">
-        <label for="entrada-mensaje">Mensaje a transmitir (ASCII 8 bits / carácter):</label>
-        <div class="fila-entrada-botones">
-          <input
-            type="text"
-            id="entrada-mensaje"
-            placeholder="Escribe un mensaje (ej: Hola Redes 2026)..."
-            autocomplete="off"
-            value="Hola Redes!"
-          />
-          <button type="button" id="boton-enviar" class="boton boton-primario">Enviar</button>
-          <button type="button" id="boton-detener" class="boton boton-peligro" disabled>Detener</button>
-        </div>
-      </div>
-
-      <!-- Controles de Capa Física (tiempo por pulso) y Capa de Enlace (timeout ACK) -->
-      <div class="rejilla-controles-emisor">
-        <div class="control-deslizador">
-          <div class="control-cabecera">
-            <label for="deslizador-pulso">Tiempo por pulso (Capa Física):</label>
-            <strong id="valor-pulso">300 ms</strong>
-          </div>
-          <input type="range" id="deslizador-pulso" min="150" max="1000" step="10" value="300" />
-          <small class="ayuda-control">Rango: 150 ms (rápido) a 1000 ms (ultra fiable)</small>
-        </div>
-
-        <div class="control-deslizador">
-          <div class="control-cabecera">
-            <label for="deslizador-timeout">Timeout ACK (Stop-and-Wait):</label>
-            <strong id="valor-timeout">1500 ms</strong>
-          </div>
-          <input type="range" id="deslizador-timeout" min="800" max="4000" step="100" value="1500" />
-          <small class="ayuda-control">Tiempo máximo esperando el destello blanco ACK antes de retransmitir</small>
-        </div>
-      </div>
     </section>
 
-    <!-- ==================== PANEL DERECHO: RECEPTOR ==================== -->
-    <section class="panel panel-receptor" aria-label="Panel del Receptor Óptico">
-      <div class="panel-cabecera">
-        <h2>Panel Receptor (Webcam y Decodificador)</h2>
-        <span id="badge-estado-receptor" class="badge-estado estado-reposo">REPOSO</span>
-      </div>
-
-      <!-- Controles rápidos de la webcam y alineación de la cuadrícula -->
-      <div class="barra-herramientas-camara">
-        <button type="button" id="boton-camara" class="boton boton-secundario">Activar Webcam</button>
-
-        <label class="control-inline" title="Ajusta el tamaño de la cuadrícula de lectura según la distancia entre los dos portátiles">
-          <span>Tamaño guía:</span>
-          <input type="range" id="deslizador-tamano-guia" min="35" max="90" step="1" value="65" />
-          <strong id="valor-tamano-guia">65%</strong>
-        </label>
-
-        <label class="control-checkbox" title="Invierte horizontalmente la imagen si estás probando con un espejo o cámara invertida">
-          <input type="checkbox" id="checkbox-espejo" />
-          <span>Espejo</span>
-        </label>
-      </div>
-
-      <!-- Visor en vivo de la webcam con cuadrícula 4x4 y puntos verde (1) / rojo (0) -->
-      <div class="contenedor-visor-camara">
-        <!-- Elemento <video> oculto que captura la señal bruta de getUserMedia -->
-        <video id="video-webcam" playsinline autoplay muted class="oculto"></video>
-        <!-- Canvas principal donde se dibuja el vídeo + cuadrícula + 16 puntos de lectura -->
+    <!-- BLOQUE RECEPTOR: webcam + canvas superpuesto, texto recibido, 3 métricas y CSV -->
+    <section id="receptor" aria-label="Receptor óptico">
+      <h2>Receptor</h2>
+      <figure id="visor-camara" title="Haz clic para activar la webcam">
+        <video id="video-webcam" autoplay playsinline muted></video>
         <canvas id="canvas-receptor" width="640" height="480"></canvas>
-        <div id="aviso-camara-apagada" class="aviso-camara-apagada">
-          <p>Pulsa <strong>Activar Webcam</strong> y alinea la matriz 4&times;4 del otro portátil dentro de la cuadrícula.</p>
-          <p class="aviso-secundario">Punto <span class="texto-verde">verde = 1 (Blanco)</span> &middot; Punto <span class="texto-rojo">rojo = 0 (Negro)</span></p>
-        </div>
-      </div>
-
-      <!-- Caja de texto con el mensaje decodificado en tiempo real -->
-      <div class="bloque-mensaje-recibido">
-        <div class="cabecera-subbloque">
-          <label for="salida-mensaje-recibido">Mensaje decodificado en tiempo real:</label>
-          <button type="button" id="boton-limpiar-recibido" class="boton-enlace">Limpiar texto</button>
-        </div>
-        <textarea
-          id="salida-mensaje-recibido"
-          rows="3"
-          readonly
-          placeholder="Aquí aparecerá el texto decodificado trama a trama..."
-        ></textarea>
-      </div>
-
-      <!-- Log cronológico de eventos de Capa Física y Capa de Enlace -->
-      <div class="bloque-log">
-        <div class="cabecera-subbloque">
-          <h3>Log de Eventos de Red</h3>
-          <button type="button" id="boton-limpiar-log" class="boton-enlace">Limpiar log</button>
-        </div>
-        <div id="contenedor-log" class="contenedor-log" role="log" aria-live="polite">
-          <div class="linea-log log-info">
-            <span class="log-hora">--:--:--</span>
-            <span class="log-origen">[SISTEMA]</span>
-            <span>Aplicación lista. Alinea los dos portátiles y activa la webcam.</span>
-          </div>
-        </div>
-      </div>
+      </figure>
+      <output id="texto-recibido" aria-live="polite"></output>
+      <dl id="metricas">
+        <dt>Bits/s</dt>
+        <dd id="metrica-velocidad">0.0</dd>
+        <dt>Errores</dt>
+        <dd id="metrica-errores">0</dd>
+        <dt>Reenvíos</dt>
+        <dd id="metrica-reenvios">0</dd>
+      </dl>
+      <button type="button" id="boton-csv">Descargar CSV</button>
     </section>
   </main>
 
-  <!-- =====================================================================
-       PANEL INFERIOR: TELEMETRÍA EN TIEMPO REAL Y EXPORTACIÓN CSV
-       Muestra métricas de Capa Física y Capa de Enlace para la defensa oral.
-       ===================================================================== -->
-  <section class="panel panel-telemetria" aria-label="Telemetría y Exportación de Resultados">
-    <div class="panel-cabecera">
-      <h2>Telemetría en Tiempo Real (Métricas para Defensa)</h2>
-      <div class="acciones-telemetria">
-        <button type="button" id="boton-reiniciar-metricas" class="boton boton-secundario">Reiniciar Contadores</button>
-        <button type="button" id="boton-descargar-csv" class="boton boton-exito">Descargar Informe (.CSV)</button>
-      </div>
-    </div>
-
-    <div class="rejilla-metricas">
-      <!-- Métricas de rendimiento y Capa Física -->
-      <div class="tarjeta-metrica">
-        <span class="metrica-etiqueta">Tiempo por pulso</span>
-        <strong id="metrica-pulso" class="metrica-valor">300 ms</strong>
-      </div>
-
-      <div class="tarjeta-metrica">
-        <span class="metrica-etiqueta">Velocidad útil real</span>
-        <strong id="metrica-velocidad" class="metrica-valor">0.00 bps</strong>
-      </div>
-
-      <!-- Métricas de Capa de Enlace (Stop-and-Wait ARQ) -->
-      <div class="tarjeta-metrica">
-        <span class="metrica-etiqueta">Tramas enviadas</span>
-        <strong id="metrica-tramas-enviadas" class="metrica-valor">0</strong>
-      </div>
-
-      <div class="tarjeta-metrica">
-        <span class="metrica-etiqueta">Tramas recibidas OK</span>
-        <strong id="metrica-tramas-recibidas" class="metrica-valor valor-verde">0</strong>
-      </div>
-
-      <div class="tarjeta-metrica">
-        <span class="metrica-etiqueta">Descartadas (paridad)</span>
-        <strong id="metrica-tramas-corruptas" class="metrica-valor valor-rojo">0</strong>
-      </div>
-
-      <div class="tarjeta-metrica">
-        <span class="metrica-etiqueta">Retransmisiones ARQ</span>
-        <strong id="metrica-retransmisiones" class="metrica-valor valor-amarillo">0</strong>
-      </div>
-
-      <!-- Métricas de autocalibración dinámica de brillo (0-255) -->
-      <div class="tarjeta-metrica">
-        <span class="metrica-etiqueta">Ref. Blanco (Celda 0)</span>
-        <strong id="metrica-brillo-blanco" class="metrica-valor">---</strong>
-      </div>
-
-      <div class="tarjeta-metrica">
-        <span class="metrica-etiqueta">Ref. Negro (Celda 12)</span>
-        <strong id="metrica-brillo-negro" class="metrica-valor">---</strong>
-      </div>
-
-      <div class="tarjeta-metrica">
-        <span class="metrica-etiqueta">Umbral dinámico</span>
-        <strong id="metrica-umbral" class="metrica-valor valor-cian">---</strong>
-      </div>
-    </div>
-  </section>
-
-  <!-- =====================================================================
-       CARGA DE SCRIPTS SEPARADOS POR CAPAS DEL MODELO DE REDES
-       1. capa_fisica.js -> Conversión texto <-> bits, lectura de brillo y umbral
-       2. capa_enlace.js -> Tramas 12 bits, paridad, secuencia y Stop-and-Wait ARQ
-       3. app.js         -> Interfaz, webcam, dibujo en canvas y exportación CSV
-       ===================================================================== -->
   <script src="capa_fisica.js"></script>
   <script src="capa_enlace.js"></script>
   <script src="app.js"></script>
