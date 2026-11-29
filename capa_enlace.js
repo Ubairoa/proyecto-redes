@@ -1,22 +1,31 @@
 /* ============================================================================
    ARCHIVO: capa_enlace.js
-   CAPA DEL MODELO OSI / TCP-IP: CAPA 2 — CAPA DE ENLACE DE DATOS
+   CAPA DEL MODELO OSI / TCP-IP: CAPA 2 — CAPA DE ENLACE DE DATOS (DATA LINK)
 
    PROPÓSITO DEL ARCHIVO:
-   Implementa una trama robusta alineada exactamente a 1 byte ASCII (8 bits =
-   1 letra por fotograma) para eliminar por completo el "bit-slip" (desplazamiento
-   de bits que genera basura como "ÿ", "£", "Í"):
-   - 4 esquinas fijas de anclaje y calibración (Blanco arriba, Negro abajo).
-   - 2 celdas de reloj diferencial ("01" / "10") que parpadean en cada letra nueva.
-     Si la cámara lee "00" o "11", la trama se descarta automáticamente.
-   - 2 celdas de paridad par (Celda 13 para la fila 1 de datos, Celda 14 para la fila 2).
-   - Preámbulo de Inicio: las 8 celdas de datos en Blanco ("11111111") durante
-     2 pulsos seguidos ("01" y luego "10") antes de empezar a decodificar nada.
-   - Patrón de Fin: las 8 celdas de datos en Negro ("00000000") para detenerse.
-   - Modo Simplex exacto: avanza estrictamente cada T ms con await esperarMs(T),
-     sin esperar ACK ni timeouts.
-   - Modo Stop-and-Wait ARQ: espera confirmación óptica ACK (400 ms) con timeout
-     de 1500 ms y retransmisión automática.
+   Garantiza la sincronización de tramas, la detección de errores y la fiabilidad
+   punto a punto sobre el canal óptico de la Capa Física:
+   1. Entramado alineado a 1 Byte exacto (8 bits = 1 carácter ASCII por trama):
+      Elimina por completo el desfase de bits ("bit-slip") entre caracteres.
+   2. Señalización visual de estados:
+      - REPOSO:    8 celdas de datos en Negro ("00000000") + 4 esquinas activas.
+      - PREAMBULO: 8 celdas de datos en Blanco ("11111111") durante 2 pulsos
+                   seguidos (reloj "01" y luego "10") para despertar al receptor.
+      - DATOS:     1 carácter ASCII imprimible (32..126) por pulso.
+      - FIN:       Patrón alterno fijo ("10101010", decimal 170, fuera de ASCII
+                   imprimible) durante 2 pulsos para cerrar el mensaje.
+   3. Control de duplicados (Reloj diferencial de 2 celdas):
+      Las celdas 1 y 2 alternan "01" <-> "10" en cada trama nueva. Si la cámara
+      captura "00" o "11" por ruido o reflejo, la lectura se descarta al instante.
+   4. Control de errores (Doble paridad par):
+      - Celda 13: paridad par de los 4 bits altos (b7..b4).
+      - Celda 14: paridad par de los 4 bits bajos (b3..b0).
+      Si la paridad no cuadra, se descarta la trama sin imprimir basura.
+   5. Dos modos de operación:
+      - Modo Simplex (Sin ACK): avanza estrictamente cada T ms (150..1500 ms,
+        defecto 500 ms) con temporizador exacto, mostrando "Trama 1/5", etc.
+      - Modo Stop-and-Wait ARQ (Con ACK): espera confirmación óptica (destello
+        blanco brillante de 350 ms del Receptor) y retransmite tras 1500 ms.
    ============================================================================ */
 
 (function (ambitoGlobal) {
@@ -27,28 +36,31 @@
   // ==========================================================================
   // CONSTANTES DEL PROTOCOLO DE ENLACE
   // ==========================================================================
-  const PATRON_INICIO_MENSAJE = "11111111"; // Preámbulo: 8 celdas de datos en Blanco
-  const PATRON_FIN_MENSAJE = "00000000";    // Fin / Reposo: 8 celdas de datos en Negro
+  const PATRON_REPOSO = "00000000";     // 8 celdas de datos en Negro (reposo)
+  const PATRON_PREAMBULO = "11111111";  // START_OF_FRAME: 8 celdas en Blanco (2 pulsos)
+  const PATRON_FIN = "10101010";        // END_OF_FRAME: patrón alterno fijo (2 pulsos)
 
-  const RELOJ_PAR = "01";                   // Estado de reloj 0: Celda 1=0, Celda 2=1
-  const RELOJ_IMPAR = "10";                 // Estado de reloj 1: Celda 1=1, Celda 2=0
+  const RELOJ_PAR = "01";               // Estado de reloj 0: Celda 1=0, Celda 2=1
+  const RELOJ_IMPAR = "10";             // Estado de reloj 1: Celda 1=1, Celda 2=0
 
-  const PULSOS_PREAMBULO = 2;               // 2 pulsos seguidos obligatorios de Preámbulo
-  const DURACION_ACK_MS = 400;              // Destello blanco brillante ACK en Stop-and-Wait
-  const TIMEOUT_ACK_DEFECTO_MS = 1500;      // Timeout de retransmisión en Stop-and-Wait
-  const TIEMPO_GUARDA_POST_ACK_MS = 460;    // Guarda tras detectar ACK para evitar doble disparo
-  const UMBRAL_SALTO_BRILLO_ACK = 35;       // Subida brusca de brillo central = ACK
-  const FOTOGRAMAS_ESTABILIDAD = 2;         // 2 fotogramas iguales seguidos evitan rolling shutter
-  const MARGEN_REENVIO_ACK_MS = 150;        // Enfriamiento antes de re-confirmar un duplicado
-  const MAX_RETRANSMISIONES = 12;           // Tope de seguridad en Stop-and-Wait
+  const PULSOS_PREAMBULO = 2;           // Duración en pulsos del Preámbulo de inicio
+  const PULSOS_FIN = 2;                 // Duración en pulsos del Patrón de fin
+  const PULSO_DEFECTO_MS = 500;         // Tiempo por pulso inicial (150 ms a 1500 ms)
+  const DURACION_ACK_MS = 350;          // Duración del destello blanco ACK del Receptor
+  const TIEMPO_GUARDA_POST_ACK_MS = 420;// Pausa tras recibir ACK para que termine el destello
+  const TIMEOUT_ACK_MS = 1500;          // Tiempo máximo esperando ACK antes de retransmitir
+  const UMBRAL_SALTO_BRILLO_ACK = 35;   // Subida mínima de brillo central (0-255) = ACK
+  const FOTOGRAMAS_ESTABILIDAD = 2;     // 2 fotogramas iguales seguidos evitan rolling shutter
+  const MARGEN_REENVIO_ACK_MS = 150;    // Margen extra antes de reenviar ACK a duplicado
+  const MAX_RETRANSMISIONES = 12;       // Tope de seguridad por trama en Stop-and-Wait
 
   const ESTADOS_EMISOR = {
     REPOSO: "REPOSO",
-    ENVIANDO_PREAMBULO: "ENVIANDO_PREAMBULO",
-    ENVIANDO_TRAMA: "ENVIANDO_TRAMA",
+    PREAMBULO: "PREAMBULO",
+    DATOS: "DATOS",
     ESPERANDO_ACK: "ESPERANDO_ACK",
     RETRANSMITIENDO: "RETRANSMITIENDO",
-    ENVIANDO_FIN: "ENVIANDO_FIN",
+    FIN: "FIN",
     COMPLETADO: "COMPLETADO"
   };
 
@@ -58,132 +70,166 @@
   };
 
   // ==========================================================================
-  // 1. FUNCIONES AUXILIARES DE PARIDAD DOBLE, RELOJ Y CONSTRUCCIÓN DE TRAMA
+  // 1. FUNCIONES PURAS DE TEMPORIZACIÓN, PARIDAD Y ARMADO DE TRAMAS
   // ==========================================================================
 
-  /** Promesa sencilla para esperar exactamente `milisegundos` en Modo Simplex. */
+  /**
+   * Espera exactamente `milisegundos` antes de continuar (temporizador exacto Simplex).
+   *
+   * ENTRADAS:
+   * - milisegundos (number): Duración exacta del pulso actual.
+   *
+   * SALIDA:
+   * - (Promise<void>): Promesa que se resuelve tras transcurrir `milisegundos`.
+   */
   function esperarMs(milisegundos) {
     return new Promise(function (resolver) {
       setTimeout(resolver, milisegundos);
     });
   }
 
-  /** Devuelve el código de reloj de 2 bits ("01" o "10") a partir de 0 o 1. */
-  function obtenerBitsReloj(indiceReloj) {
-    return indiceReloj % 2 === 0 ? RELOJ_PAR : RELOJ_IMPAR;
+  /** Devuelve "01" para índice par y "10" para índice impar. */
+  function obtenerBitsReloj(indice) {
+    return indice % 2 === 0 ? RELOJ_PAR : RELOJ_IMPAR;
   }
 
-  /** Comprueba si el par de celdas de reloj tiene un valor diferencial válido ("01" o "10"). */
+  /** Comprueba si el reloj diferencial leído es válido ("01" o "10"). */
   function esRelojValido(bitsReloj) {
     return bitsReloj === RELOJ_PAR || bitsReloj === RELOJ_IMPAR;
   }
 
   /**
-   * Calcula la paridad par de una cadena corta de bits (4 bits de cada fila de datos).
-   * Devuelve 1 si la cantidad de unos es impar y 0 si es par.
+   * Calcula la paridad par de una subcadena de 4 bits.
+   * Devuelve 1 si el número de unos es impar y 0 si es par.
    */
-  function calcularParidadParBloque(cadenaBits) {
-    let unos = 0;
-    for (let i = 0; i < cadenaBits.length; i++) {
-      if (cadenaBits[i] === "1") {
-        unos++;
+  function calcularParidadPar4Bits(bits4) {
+    let cantidadUnos = 0;
+    for (let i = 0; i < bits4.length; i++) {
+      if (bits4[i] === "1") {
+        cantidadUnos++;
       }
     }
-    return unos % 2 === 1 ? 1 : 0;
+    return cantidadUnos % 2 === 1 ? 1 : 0;
   }
 
   /**
    * Calcula los 2 bits de paridad par de un byte (8 bits):
-   * - paridad1: paridad par de la fila superior de datos (4 bits altos: b7..b4).
-   * - paridad2: paridad par de la fila inferior de datos (4 bits bajos: b3..b0).
+   * - paridadAltos: paridad par de los 4 bits altos (posiciones 0..3).
+   * - paridadBajos: paridad par de los 4 bits bajos (posiciones 4..7).
+   *
+   * ENTRADAS:
+   * - bits8 (string): Cadena binaria de 8 bits.
+   *
+   * SALIDA:
+   * - (Object): { paridadAltos: 0|1, paridadBajos: 0|1 }.
    */
-  function calcularParidadesByte(bits8) {
-    const fila1 = bits8.slice(0, 4);
-    const fila2 = bits8.slice(4, 8);
+  function calcularParidadByte(bits8) {
     return {
-      paridad1: calcularParidadParBloque(fila1),
-      paridad2: calcularParidadParBloque(fila2)
+      paridadAltos: calcularParidadPar4Bits(bits8.slice(0, 4)),
+      paridadBajos: calcularParidadPar4Bits(bits8.slice(4, 8))
     };
   }
 
   /**
-   * Verifica las 2 celdas de paridad del byte recibido.
-   * Si cualquiera de las dos filas falla, el carácter se descarta sin imprimirse.
+   * Verifica en el Receptor si los 2 bits de paridad recibidos coinciden con los 8 bits de datos.
+   *
+   * ENTRADAS:
+   * - bits8 (string): Los 8 bits leídos en las celdas de datos (4..11).
+   * - bitParidadAltos (number): Bit leído en la Celda 13 (0 o 1).
+   * - bitParidadBajos (number): Bit leído en la Celda 14 (0 o 1).
+   *
+   * SALIDA:
+   * - (boolean): true si ambas paridades son correctas; false si hay error de transmisión.
    */
-  function verificarParidadesByte(bits8, bitParidad1, bitParidad2) {
-    const esperadas = calcularParidadesByte(bits8);
-    return esperadas.paridad1 === bitParidad1 && esperadas.paridad2 === bitParidad2;
+  function verificarParidadByte(bits8, bitParidadAltos, bitParidadBajos) {
+    const esperada = calcularParidadByte(bits8);
+    return (
+      esperada.paridadAltos === bitParidadAltos &&
+      esperada.paridadBajos === bitParidadBajos
+    );
   }
 
   /**
-   * Construye la matriz física 4x4 (16 celdas) para 1 byte (8 bits):
-   * - Esquinas: Celda 0=1, Celda 3=1 (Blanco); Celda 12=0, Celda 15=0 (Negro).
-   * - Reloj:    Celdas 1 y 2 = "01" o "10".
-   * - Datos:    Celdas 4..11 = 8 bits del carácter ASCII.
-   * - Paridad:  Celda 13 = paridad fila 1; Celda 14 = paridad fila 2.
+   * Construye el arreglo de 16 bits (0/1) de la matriz física 4x4 para una trama.
+   *
+   * ENTRADAS:
+   * - bits8 (string): 8 bits de datos (o patrón PREAMBULO / FIN / REPOSO).
+   * - bitsReloj (string): "01" o "10" para las 2 celdas de reloj.
+   *
+   * SALIDA:
+   * - (number[]): Arreglo de 16 enteros (0=Negro, 1=Blanco) listos para pintar.
    */
   function construirMatriz4x4(bits8, bitsReloj) {
     const matriz = new Array(CapaFisica.TOTAL_CELDAS).fill(0);
-    const paridades = calcularParidadesByte(bits8);
+    const paridad = calcularParidadByte(bits8);
 
-    // 4 esquinas fijas de anclaje y calibración
+    // 1. 4 esquinas fijas de anclaje y autocalibración (Arriba=Blanco, Abajo=Negro)
     matriz[CapaFisica.INDICE_ESQUINA_SUP_IZQ] = 1;
     matriz[CapaFisica.INDICE_ESQUINA_SUP_DER] = 1;
     matriz[CapaFisica.INDICE_ESQUINA_INF_IZQ] = 0;
     matriz[CapaFisica.INDICE_ESQUINA_INF_DER] = 0;
 
-    // 2 celdas de reloj/secuencia ("01" o "10")
+    // 2. 2 celdas de reloj diferencial ("01" o "10")
     matriz[CapaFisica.INDICES_RELOJ[0]] = bitsReloj[0] === "1" ? 1 : 0;
     matriz[CapaFisica.INDICES_RELOJ[1]] = bitsReloj[1] === "1" ? 1 : 0;
 
-    // 8 celdas centrales de datos (1 carácter ASCII exacto)
+    // 3. 8 celdas de datos (1 carácter ASCII exacto)
     for (let i = 0; i < CapaFisica.INDICES_CELDAS_DATOS.length; i++) {
       const celda = CapaFisica.INDICES_CELDAS_DATOS[i];
       matriz[celda] = bits8[i] === "1" ? 1 : 0;
     }
 
-    // 2 celdas de paridad por fila
-    matriz[CapaFisica.INDICE_PARIDAD_FILA_1] = paridades.paridad1;
-    matriz[CapaFisica.INDICE_PARIDAD_FILA_2] = paridades.paridad2;
+    // 4. 2 celdas de paridad par (bits altos y bits bajos)
+    matriz[CapaFisica.INDICE_PARIDAD_ALTOS] = paridad.paridadAltos;
+    matriz[CapaFisica.INDICE_PARIDAD_BAJOS] = paridad.paridadBajos;
 
     return matriz;
   }
 
-  /** Matriz en estado REPOSO: 4 esquinas activas para alinear y 8 celdas de datos en Negro. */
+  /** Matriz de estado REPOSO: 8 datos en Negro con las 4 esquinas encendidas para alinear. */
   function obtenerMatrizReposo() {
-    return construirMatriz4x4(PATRON_FIN_MENSAJE, RELOJ_PAR);
+    return construirMatriz4x4(PATRON_REPOSO, RELOJ_PAR);
   }
 
-  /** Matriz de PREÁMBULO: 8 celdas de datos en Blanco con el reloj del pulso (0="01", 1="10"). */
+  /** Matriz de PREAMBULO (START_OF_FRAME): 8 datos en Blanco con reloj del pulso (0="01", 1="10"). */
   function obtenerMatrizPreambulo(numeroPulso) {
-    const reloj = obtenerBitsReloj(numeroPulso || 0);
-    return construirMatriz4x4(PATRON_INICIO_MENSAJE, reloj);
+    return construirMatriz4x4(PATRON_PREAMBULO, obtenerBitsReloj(numeroPulso || 0));
+  }
+
+  /** Matriz de FIN (END_OF_FRAME): patrón alterno fijo "10101010". */
+  function obtenerMatrizFin(bitsReloj) {
+    return construirMatriz4x4(PATRON_FIN, bitsReloj || RELOJ_PAR);
   }
 
   /**
-   * Convierte el texto en la lista exacta de tramas (1 trama = 1 carácter ASCII de 8 bits)
-   * más la trama final FIN_MENSAJE (8 celdas de datos en Negro).
+   * Transforma un texto en la secuencia ordenada de tramas de datos (1 carácter = 1 trama)
+   * más la trama de cierre FIN ("10101010").
+   *
+   * ENTRADAS:
+   * - texto (string): Mensaje escrito por el usuario.
+   *
+   * SALIDA:
+   * - (Object): { totalBitsUtiles, tramasDatos, tramas[] }.
    */
   function prepararTramasDesdeTexto(texto) {
     const tramas = [];
 
-    // El Preámbulo termina su 2º pulso con reloj "10" (impar), así que
-    // la Trama 1 empieza siempre con reloj "01" (par) para asegurar transición.
+    // El 2º pulso de PREAMBULO termina con reloj "10", por eso Trama 1 arranca en "01"
     let indiceReloj = 0;
 
     for (let i = 0; i < texto.length; i++) {
-      const caracterLimpio = CapaFisica.normalizarCaracterAscii(texto[i]);
-      const bits8 = CapaFisica.codificarCaracterABits(caracterLimpio);
+      const caracter = CapaFisica.normalizarCaracterAscii(texto[i]);
+      const bits8 = CapaFisica.codificarCaracterABits(caracter);
       const bitsReloj = obtenerBitsReloj(indiceReloj);
-      const paridades = calcularParidadesByte(bits8);
+      const paridad = calcularParidadByte(bits8);
 
       tramas.push({
         numeroTrama: i + 1,
-        caracter: caracterLimpio,
+        caracter: caracter,
         bitsDatos: bits8,
         bitsReloj: bitsReloj,
-        bitParidad1: paridades.paridad1,
-        bitParidad2: paridades.paridad2,
+        bitParidadAltos: paridad.paridadAltos,
+        bitParidadBajos: paridad.paridadBajos,
         matriz16: construirMatriz4x4(bits8, bitsReloj),
         esFin: false
       });
@@ -191,16 +237,16 @@
       indiceReloj = indiceReloj === 0 ? 1 : 0;
     }
 
-    // Trama final FIN_MENSAJE: las 8 celdas de datos en Negro ("00000000")
+    // Trama especial FIN (END_OF_FRAME = "10101010") con el siguiente reloj alterno
     const relojFin = obtenerBitsReloj(indiceReloj);
     tramas.push({
       numeroTrama: tramas.length + 1,
       caracter: "",
-      bitsDatos: PATRON_FIN_MENSAJE,
+      bitsDatos: PATRON_FIN,
       bitsReloj: relojFin,
-      bitParidad1: 0,
-      bitParidad2: 0,
-      matriz16: construirMatriz4x4(PATRON_FIN_MENSAJE, relojFin),
+      bitParidadAltos: 0,
+      bitParidadBajos: 0,
+      matriz16: obtenerMatrizFin(relojFin),
       esFin: true
     });
 
@@ -212,7 +258,7 @@
   }
 
   // ==========================================================================
-  // 2. GESTOR DEL EMISOR (SIMPLEX PUNTUAL CON await esperarMs Y STOP-AND-WAIT)
+  // 2. GESTOR DEL EMISOR (MODO SIMPLEX EXACTO Y STOP-AND-WAIT ARQ)
   // ==========================================================================
 
   class GestorEmisorStopAndWait {
@@ -222,12 +268,12 @@
       this.onActualizarTelemetria = callbacks.onActualizarTelemetria || function () {};
       this.onFinalizar = callbacks.onFinalizar || function () {};
 
-      this.tiempoPulsoMs = 300;
-      this.timeoutAckMs = TIMEOUT_ACK_DEFECTO_MS;
-      this.modoSimplex = true; // Simplex activado por defecto para envío directo y puntual
+      this.tiempoPulsoMs = PULSO_DEFECTO_MS;
+      this.timeoutAckMs = TIMEOUT_ACK_MS;
+      this.modoSimplex = true;
 
       this.estado = ESTADOS_EMISOR.REPOSO;
-      this.idEjecucion = 0; // Permite cancelar instantáneamente cualquier envío en curso
+      this.idEjecucion = 0; // Identificador para cancelar envíos de forma limpia e inmediata
       this.tramasPendientes = [];
       this.indiceActual = 0;
       this.totalTramasDatos = 0;
@@ -237,12 +283,12 @@
       this.temporizadorArq = null;
       this.temporizadorTimeout = null;
 
-      // Detección óptica de ACK en Stop-and-Wait
+      // Detección de subida brusca de brillo central (ACK óptico de 350 ms)
       this.esperandoSubidaAck = false;
       this.brilloBaseContinuo = null;
       this.brilloBaseAck = null;
 
-      // Métricas
+      // Contadores de telemetría
       this.tiempoInicioMs = 0;
       this.tramasEnviadas = 0;
       this.retransmisiones = 0;
@@ -266,7 +312,10 @@
     }
 
     estaEsperandoAck() {
-      return this.estado === ESTADOS_EMISOR.ESPERANDO_ACK || this.estado === ESTADOS_EMISOR.RETRANSMITIENDO;
+      return (
+        this.estado === ESTADOS_EMISOR.ESPERANDO_ACK ||
+        this.estado === ESTADOS_EMISOR.RETRANSMITIENDO
+      );
     }
 
     limpiarTemporizadores() {
@@ -280,7 +329,7 @@
       }
     }
 
-    /** Inicia el envío en Modo Simplex (temporizador exacto) o Stop-and-Wait ARQ. */
+    /** Inicia la transmisión del texto en el modo seleccionado (Simplex o Stop-and-Wait ARQ). */
     iniciarTransmision(texto) {
       if (!texto || texto.length === 0) {
         return false;
@@ -288,7 +337,7 @@
 
       this.limpiarTemporizadores();
       this.idEjecucion++;
-      const ejecucionActual = this.idEjecucion;
+      const ejecucion = this.idEjecucion;
 
       const paquete = prepararTramasDesdeTexto(texto);
       this.tramasPendientes = paquete.tramas;
@@ -299,9 +348,9 @@
       this.tiempoInicioMs = performance.now();
 
       if (this.modoSimplex) {
-        this.ejecutarEnvioSimplexExacto(ejecucionActual);
+        this.ejecutarEnvioSimplex(ejecucion);
       } else {
-        this.ejecutarEnvioStopAndWait(ejecucionActual);
+        this.ejecutarEnvioStopAndWait(ejecucion);
       }
 
       return true;
@@ -309,35 +358,39 @@
 
     /**
      * MODO SIMPLEX (SIN ACK):
-     * Avanza estrictamente cada T milisegundos (valor actual del deslizador)
-     * usando await esperarMs(this.tiempoPulsoMs), sin esperar ACK ni timeout.
+     * Avanza estrictamente cada T milisegundos según el deslizador de velocidad,
+     * emitiendo PREAMBULO (2 pulsos), DATOS (1 letra/pulso) y FIN 10101010 (2 pulsos).
      */
-    async ejecutarEnvioSimplexExacto(ejecucionActual) {
-      // 1. Preámbulo de Inicio: 2 pulsos exactos con todas las celdas de datos en Blanco
-      //    Pulso 1 usa reloj "01" y Pulso 2 usa reloj "10" para sincronizar al receptor.
+    async ejecutarEnvioSimplex(ejecucion) {
+      // 1. PREAMBULO (START_OF_FRAME): 8 celdas blancas durante 2 pulsos ("01" -> "10")
       for (let pulso = 0; pulso < PULSOS_PREAMBULO; pulso++) {
-        if (this.idEjecucion !== ejecucionActual) return;
-        this.estado = ESTADOS_EMISOR.ENVIANDO_PREAMBULO;
+        if (this.idEjecucion !== ejecucion) return;
+        this.estado = ESTADOS_EMISOR.PREAMBULO;
         this.onPintarMatriz(obtenerMatrizPreambulo(pulso));
         this.onCambiarEstado(this.estado, `PREÁMBULO ${pulso + 1}/${PULSOS_PREAMBULO}`);
         await esperarMs(this.tiempoPulsoMs);
       }
 
-      // 2. Envío puntual de cada carácter (1 trama = 1 letra ASCII de 8 bits)
+      // 2. DATOS (1 carácter ASCII por pulso) y 3. FIN ("10101010" durante 2 pulsos)
       for (let i = 0; i < this.tramasPendientes.length; i++) {
-        if (this.idEjecucion !== ejecucionActual) return;
+        if (this.idEjecucion !== ejecucion) return;
 
         const trama = this.tramasPendientes[i];
-        this.onPintarMatriz(trama.matriz16);
 
         if (trama.esFin) {
-          // Patrón de Fin: todas las celdas de datos en Negro durante 2 pulsos
-          this.estado = ESTADOS_EMISOR.ENVIANDO_FIN;
-          this.onCambiarEstado(this.estado, "FIN");
-          await esperarMs(this.tiempoPulsoMs * 2);
+          this.estado = ESTADOS_EMISOR.FIN;
+          const relojSegundoPulsoFin = trama.bitsReloj === RELOJ_PAR ? RELOJ_IMPAR : RELOJ_PAR;
+          for (let p = 0; p < PULSOS_FIN; p++) {
+            if (this.idEjecucion !== ejecucion) return;
+            const reloj = p === 0 ? trama.bitsReloj : relojSegundoPulsoFin;
+            this.onPintarMatriz(obtenerMatrizFin(reloj));
+            this.onCambiarEstado(this.estado, `FIN ${p + 1}/${PULSOS_FIN}`);
+            await esperarMs(this.tiempoPulsoMs);
+          }
         } else {
           this.tramasEnviadas++;
-          this.estado = ESTADOS_EMISOR.ENVIANDO_TRAMA;
+          this.estado = ESTADOS_EMISOR.DATOS;
+          this.onPintarMatriz(trama.matriz16);
           this.onCambiarEstado(
             this.estado,
             `Trama ${trama.numeroTrama}/${this.totalTramasDatos} (${trama.caracter})`
@@ -347,27 +400,27 @@
         }
       }
 
-      if (this.idEjecucion !== ejecucionActual) return;
+      if (this.idEjecucion !== ejecucion) return;
       this.completarTransmision();
     }
 
-    /** MODO STOP-AND-WAIT ARQ: emite los 2 pulsos de Preámbulo y luego trama a trama con ACK. */
-    async ejecutarEnvioStopAndWait(ejecucionActual) {
+    /** MODO STOP-AND-WAIT ARQ: emite PREAMBULO (2 pulsos) y luego trama a trama esperando ACK. */
+    async ejecutarEnvioStopAndWait(ejecucion) {
       for (let pulso = 0; pulso < PULSOS_PREAMBULO; pulso++) {
-        if (this.idEjecucion !== ejecucionActual) return;
-        this.estado = ESTADOS_EMISOR.ENVIANDO_PREAMBULO;
+        if (this.idEjecucion !== ejecucion) return;
+        this.estado = ESTADOS_EMISOR.PREAMBULO;
         this.onPintarMatriz(obtenerMatrizPreambulo(pulso));
         this.onCambiarEstado(this.estado, `PREÁMBULO ${pulso + 1}/${PULSOS_PREAMBULO}`);
         await esperarMs(this.tiempoPulsoMs);
       }
 
-      if (this.idEjecucion !== ejecucionActual) return;
-      this.enviarTramaArq(false, ejecucionActual);
+      if (this.idEjecucion !== ejecucion) return;
+      this.enviarTramaArq(false, ejecucion);
     }
 
-    /** Muestra una trama en Stop-and-Wait ARQ y espera ACK óptico o retransmite tras timeout. */
-    enviarTramaArq(esRetransmision, ejecucionActual) {
-      if (this.idEjecucion !== ejecucionActual) return;
+    /** Muestra una trama en Stop-and-Wait y espera el destello ACK o retransmite al vencer timeout. */
+    enviarTramaArq(esRetransmision, ejecucion) {
+      if (this.idEjecucion !== ejecucion) return;
 
       if (this.indiceActual >= this.tramasPendientes.length) {
         this.completarTransmision();
@@ -403,22 +456,23 @@
         this.onCambiarEstado(this.estado, `ACK ${etiqueta}`);
       }
 
+      // Usamos la referencia oscura previa para detectar el salto brusco del ACK de 350 ms
       this.esperandoSubidaAck = true;
       this.brilloBaseAck = this.brilloBaseContinuo;
 
       this.temporizadorTimeout = setTimeout(() => {
         this.esperandoSubidaAck = false;
-        if (this.idEjecucion !== ejecucionActual) return;
+        if (this.idEjecucion !== ejecucion) return;
 
         if (this.intentosTramaActual >= MAX_RETRANSMISIONES) {
           this.detenerTransmision();
           return;
         }
-        this.enviarTramaArq(true, ejecucionActual);
+        this.enviarTramaArq(true, ejecucion);
       }, this.timeoutAckMs);
     }
 
-    /** Recibe el brillo central de la webcam para detectar la subida brusca del ACK. */
+    /** Procesa el brillo central de la webcam del Emisor para calibrar base oscura y detectar ACK. */
     notificarBrilloCentralWebcam(brilloActual) {
       if (!this.esperandoSubidaAck || !this.estaEsperandoAck()) {
         if (this.brilloBaseContinuo === null) {
@@ -439,9 +493,9 @@
       }
     }
 
-    /** Procesa ACK detectado en Stop-and-Wait y avanza tras el tiempo de guarda. */
+    /** Confirma la trama actual y avanza tras una breve guarda para que termine el destello ACK. */
     procesarAckRecibido() {
-      const ejecucionActual = this.idEjecucion;
+      const ejecucion = this.idEjecucion;
       this.esperandoSubidaAck = false;
       this.limpiarTemporizadores();
       this.indiceActual++;
@@ -451,16 +505,16 @@
         return;
       }
 
-      this.estado = ESTADOS_EMISOR.ENVIANDO_TRAMA;
+      this.estado = ESTADOS_EMISOR.DATOS;
       this.onCambiarEstado(this.estado, "ACK OK");
 
-      const espera = Math.max(TIEMPO_GUARDA_POST_ACK_MS, this.tiempoPulsoMs);
+      const espera = Math.max(TIEMPO_GUARDA_POST_ACK_MS, Math.min(this.tiempoPulsoMs, 500));
       this.temporizadorArq = setTimeout(() => {
-        this.enviarTramaArq(false, ejecucionActual);
+        this.enviarTramaArq(false, ejecucion);
       }, espera);
     }
 
-    /** Cierra la transmisión, calcula los Bits/s reales y vuelve a REPOSO. */
+    /** Calcula la velocidad útil real (Bits/s) y devuelve la matriz a REPOSO. */
     completarTransmision() {
       this.limpiarTemporizadores();
       this.esperandoSubidaAck = false;
@@ -475,7 +529,7 @@
       this.onFinalizar(true);
     }
 
-    /** Detiene inmediatamente cualquier envío en curso y devuelve la matriz a REPOSO. */
+    /** Cancela inmediatamente la transmisión actual y devuelve la matriz a REPOSO. */
     detenerTransmision() {
       this.idEjecucion++;
       this.limpiarTemporizadores();
@@ -489,7 +543,7 @@
   }
 
   // ==========================================================================
-  // 3. GESTOR DEL RECEPTOR (PREÁMBULO 2 PULSOS + DOBLE PARIDAD + FILTRO ASCII)
+  // 3. GESTOR DEL RECEPTOR (PREÁMBULO 2 PULSOS, DOBLE PARIDAD, ASCII Y FIN 10101010)
   // ==========================================================================
 
   class GestorReceptorStopAndWait {
@@ -499,8 +553,8 @@
       this.onActualizarTelemetria = callbacks.onActualizarTelemetria || function () {};
 
       this.modoSimplex = true;
-      this.tiempoPulsoReferenciaMs = 300;
-      this.timeoutAckReferenciaMs = TIMEOUT_ACK_DEFECTO_MS;
+      this.tiempoPulsoReferenciaMs = PULSO_DEFECTO_MS;
+      this.timeoutAckReferenciaMs = TIMEOUT_ACK_MS;
 
       this.estado = ESTADOS_RECEPTOR.REPOSO;
       this.preambuloPulso1Detectado = false;
@@ -508,15 +562,15 @@
       this.ultimoRelojAceptado = null;
       this.tiempoInicioRecepcionMs = 0;
 
-      // Estabilidad de 2 fotogramas seguidos
+      // Debounce de 2 fotogramas consecutivos idénticos
       this.ultimaFirma = "";
       this.fotogramasEstables = 0;
 
-      // Anti-rebote de errores y reenvío de ACK en duplicados
+      // Control anti-rebote para conteo de errores y reenvío de ACK en duplicados
       this.tiempoUltimoErrorMs = 0;
       this.tiempoUltimoAckMs = 0;
 
-      // Métricas
+      // Telemetría
       this.tramasRecibidasOk = 0;
       this.tramasCorruptasDescartadas = 0;
       this.velocidadRecepcionBps = 0;
@@ -535,13 +589,13 @@
     }
 
     /**
-     * Procesa la lectura física de la matriz 4x4 en cada fotograma:
-     * 1) Exige las 4 esquinas de anclaje válidas y contraste mínimo.
-     * 2) Exige 2 fotogramas consecutivos idénticos (estabilidad).
-     * 3) Exige reloj diferencial válido ("01" o "10").
-     * 4) Comprueba las 2 celdas de paridad por fila (descarta si falla).
-     * 5) No decodifica nada hasta confirmar los 2 pulsos del Preámbulo de Inicio,
-     *    filtra ASCII imprimible (32..126) y se detiene al leer el Patrón de Fin.
+     * Evalúa cada lectura física de la matriz 4x4:
+     * 1) Exige las 4 esquinas de anclaje válidas y contraste suficiente.
+     * 2) Exige 2 fotogramas consecutivos iguales (evita fotogramas a medio refrescar).
+     * 3) Valida el reloj diferencial ("01" o "10") y las 2 celdas de paridad par.
+     * 4) No decodifica nada hasta confirmar 2 pulsos seguidos de PREAMBULO ("11111111").
+     * 5) Cierra la recepción automáticamente al leer FIN ("10101010").
+     * 6) Aplica filtro ASCII estricto (32..126) a cada carácter nuevo.
      */
     procesarLecturaMatriz(lectura, ahoraMs) {
       if (!lectura.senalValida) {
@@ -552,11 +606,11 @@
 
       const bitsDatos = lectura.bitsDatos;
       const bitsReloj = lectura.bitsReloj;
-      const p1 = lectura.bitParidad1;
-      const p2 = lectura.bitParidad2;
+      const pAltos = lectura.bitParidadAltos;
+      const pBajos = lectura.bitParidadBajos;
 
-      // 1. Filtro de estabilidad de 2 fotogramas seguidos
-      const firma = `${bitsDatos}|${bitsReloj}|${p1}${p2}`;
+      // 1. Estabilidad de 2 fotogramas consecutivos
+      const firma = `${bitsDatos}|${bitsReloj}|${pAltos}${pBajos}`;
       if (firma === this.ultimaFirma) {
         this.fotogramasEstables++;
       } else {
@@ -569,11 +623,11 @@
         return;
       }
 
-      // 2. Reloj diferencial válido ("01" o "10") y verificación de las 2 celdas de paridad
-      const relojOk = esRelojValido(bitsReloj);
-      const paridadOk = verificarParidadesByte(bitsDatos, p1, p2);
+      // 2. Reloj diferencial válido y doble paridad par (bits altos y bits bajos)
+      const relojValido = esRelojValido(bitsReloj);
+      const paridadValida = verificarParidadByte(bitsDatos, pAltos, pBajos);
 
-      if (!relojOk || !paridadOk) {
+      if (!relojValido || !paridadValida) {
         if (
           this.estado === ESTADOS_RECEPTOR.RECIBIENDO &&
           ahoraMs - this.tiempoUltimoErrorMs >= this.tiempoPulsoReferenciaMs
@@ -585,15 +639,13 @@
         return;
       }
 
-      // 3. Estado REPOSO: NO decodificamos nada hasta detectar el Preámbulo (2 pulsos seguidos)
+      // 3. Estado REPOSO: esperamos los 2 pulsos seguidos del PREAMBULO ("11111111")
       if (this.estado === ESTADOS_RECEPTOR.REPOSO) {
-        if (bitsDatos === PATRON_INICIO_MENSAJE) {
+        if (bitsDatos === PATRON_PREAMBULO) {
           if (bitsReloj === RELOJ_PAR) {
-            // Primer pulso del Preámbulo detectado ("11111111" + reloj "01")
             this.preambuloPulso1Detectado = true;
             this.ultimoRelojAceptado = RELOJ_PAR;
           } else if (bitsReloj === RELOJ_IMPAR && this.preambuloPulso1Detectado) {
-            // Segundo pulso del Preámbulo confirmado ("11111111" + reloj "10") -> ¡Arrancamos!
             this.estado = ESTADOS_RECEPTOR.RECIBIENDO;
             this.preambuloPulso1Detectado = false;
             this.textoAcumulado = "";
@@ -603,7 +655,6 @@
             this.onActualizarMensaje("");
           }
         } else {
-          // Si aparece cualquier otro patrón antes del 2º pulso, reiniciamos la espera
           this.preambuloPulso1Detectado = false;
         }
         return;
@@ -611,14 +662,14 @@
 
       // --- ESTADO: RECIBIENDO ---
 
-      // Ignoramos fotogramas repetidos del 2º pulso del preámbulo
-      if (bitsDatos === PATRON_INICIO_MENSAJE) {
+      // Ignoramos fotogramas residuales del 2º pulso de PREAMBULO
+      if (bitsDatos === PATRON_PREAMBULO) {
         this.ultimoRelojAceptado = bitsReloj;
         return;
       }
 
-      // 4. Patrón de Fin (todas las 8 celdas de datos en Negro): detenemos automáticamente
-      if (bitsDatos === PATRON_FIN_MENSAJE) {
+      // 4. Patrón de FIN ("10101010", END_OF_FRAME): cerramos el mensaje y detenemos la escucha
+      if (bitsDatos === PATRON_FIN) {
         this.emitirAckSiProcede(ahoraMs);
         const segundos = Math.max(0.001, (ahoraMs - this.tiempoInicioRecepcionMs) / 1000);
         this.velocidadRecepcionBps =
@@ -630,9 +681,16 @@
         return;
       }
 
-      // 5. Trama de carácter NUEVO (el reloj cambió de "01" a "10" o de "10" a "01")
+      // Si el emisor se detuvo manualmente y volvió a REPOSO ("00000000"), cerramos limpiamente
+      if (bitsDatos === PATRON_REPOSO) {
+        this.estado = ESTADOS_RECEPTOR.REPOSO;
+        this.preambuloPulso1Detectado = false;
+        return;
+      }
+
+      // 5. Trama NUEVA (el reloj cambió de "01" a "10" o viceversa)
       if (bitsReloj !== this.ultimoRelojAceptado) {
-        // Filtro ASCII estricto: ignoramos bytes fuera de 32..126 para nunca imprimir basura
+        // Filtro ASCII estricto (32..126): nunca imprimimos símbolos basura
         const caracter = CapaFisica.decodificarByteACaracter(bitsDatos);
         if (caracter === null) {
           if (ahoraMs - this.tiempoUltimoErrorMs >= this.tiempoPulsoReferenciaMs) {
@@ -657,13 +715,18 @@
         return;
       }
 
-      // 6. Mismo reloj -> trama duplicada (nunca duplicamos la letra; en ARQ reenviamos ACK)
+      // 6. Trama DUPLICADA (mismo reloj): no repetimos letra; en ARQ reenviamos ACK si toca
       const cooldown = this.timeoutAckReferenciaMs + MARGEN_REENVIO_ACK_MS;
-      if (!this.modoSimplex && this.tiempoUltimoAckMs > 0 && ahoraMs - this.tiempoUltimoAckMs >= cooldown) {
+      if (
+        !this.modoSimplex &&
+        this.tiempoUltimoAckMs > 0 &&
+        ahoraMs - this.tiempoUltimoAckMs >= cooldown
+      ) {
         this.emitirAckSiProcede(ahoraMs);
       }
     }
 
+    /** Dispara el destello blanco ACK de 350 ms si estamos en modo Stop-and-Wait ARQ. */
     emitirAckSiProcede(ahoraMs) {
       if (this.modoSimplex) {
         return;
@@ -673,24 +736,30 @@
     }
   }
 
-  // Exportación pública
+  // ==========================================================================
+  // EXPORTACIÓN PÚBLICA DE CAPA DE ENLACE
+  // ==========================================================================
   ambitoGlobal.CapaEnlace = {
-    PATRON_INICIO_MENSAJE: PATRON_INICIO_MENSAJE,
-    PATRON_FIN_MENSAJE: PATRON_FIN_MENSAJE,
+    PATRON_REPOSO: PATRON_REPOSO,
+    PATRON_PREAMBULO: PATRON_PREAMBULO,
+    PATRON_FIN: PATRON_FIN,
     RELOJ_PAR: RELOJ_PAR,
     RELOJ_IMPAR: RELOJ_IMPAR,
+    PULSO_DEFECTO_MS: PULSO_DEFECTO_MS,
     DURACION_ACK_MS: DURACION_ACK_MS,
+    TIMEOUT_ACK_MS: TIMEOUT_ACK_MS,
     ESTADOS_EMISOR: ESTADOS_EMISOR,
     ESTADOS_RECEPTOR: ESTADOS_RECEPTOR,
 
     esperarMs: esperarMs,
     obtenerBitsReloj: obtenerBitsReloj,
     esRelojValido: esRelojValido,
-    calcularParidadesByte: calcularParidadesByte,
-    verificarParidadesByte: verificarParidadesByte,
+    calcularParidadByte: calcularParidadByte,
+    verificarParidadByte: verificarParidadByte,
     construirMatriz4x4: construirMatriz4x4,
     obtenerMatrizReposo: obtenerMatrizReposo,
     obtenerMatrizPreambulo: obtenerMatrizPreambulo,
+    obtenerMatrizFin: obtenerMatrizFin,
     prepararTramasDesdeTexto: prepararTramasDesdeTexto,
     GestorEmisorStopAndWait: GestorEmisorStopAndWait,
     GestorReceptorStopAndWait: GestorReceptorStopAndWait

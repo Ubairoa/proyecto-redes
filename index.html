@@ -6,35 +6,75 @@
   <title>Li-Fi Visual 4×4</title>
   <link rel="stylesheet" href="style.css" />
 </head>
-<body>
+<body data-rol="ambos">
+  <!-- SELECTOR DE ROL SUPERIOR: Emisor, Receptor o Ambos (Bidireccional) -->
+  <nav id="selector-rol" aria-label="Selector de rol">
+    <button type="button" data-rol="emisor" aria-pressed="false">Modo Emisor</button>
+    <button type="button" data-rol="receptor" aria-pressed="false">Modo Receptor</button>
+    <button type="button" data-rol="ambos" aria-pressed="true">Modo Ambos</button>
+  </nav>
+
   <main>
-    <!-- BLOQUE EMISOR: matriz óptica 4x4 (1 byte/trama), texto, envío, pulso (ms), Simplex y estado -->
+    <!-- BLOQUE EMISOR: matriz óptica 4x4 (1 byte/trama) + barra compacta de controles -->
     <section id="emisor" aria-label="Emisor óptico">
       <h1>Emisor</h1>
       <output id="estado-emisor" data-estado="reposo">REPOSO</output>
       <div id="matriz-emisor" class="matriz-4x4" role="img" aria-label="Matriz óptica 4 por 4"></div>
-      <input type="text" id="entrada-mensaje" placeholder="Mensaje..." value="Hola Redes!" autocomplete="off" />
-      <button type="button" id="boton-enviar">Enviar</button>
-      <label for="deslizador-pulso">
-        <span id="valor-pulso">300 ms</span>
-        <input type="range" id="deslizador-pulso" min="150" max="1000" step="10" value="300" />
-      </label>
-      <label for="modo-simplex">
-        <input type="checkbox" id="modo-simplex" checked />
-        <span>Simplex (sin ACK)</span>
-      </label>
+
+      <form id="controles-emisor">
+        <input type="text" id="entrada-mensaje" placeholder="Mensaje..." value="Hola Redes!" autocomplete="off" />
+        <button type="submit" id="boton-enviar">Enviar</button>
+
+        <label for="deslizador-pulso">
+          <span>Velocidad</span>
+          <input type="range" id="deslizador-pulso" min="150" max="1500" step="10" value="500" />
+          <output id="valor-pulso">500 ms</output>
+        </label>
+
+        <label for="deslizador-tamano-matriz">
+          <span>Matriz</span>
+          <input type="range" id="deslizador-tamano-matriz" min="0" max="100" step="1" value="100" />
+          <output id="valor-tamano-matriz">85vh</output>
+        </label>
+
+        <label for="modo-simplex">
+          <input type="checkbox" id="modo-simplex" checked />
+          <span>Simplex (sin ACK)</span>
+        </label>
+      </form>
     </section>
 
-    <!-- BLOQUE RECEPTOR: botón Espejo, webcam + canvas superpuesto, texto, 3 métricas y CSV -->
+    <!-- BLOQUE RECEPTOR: webcam + canvas superpuesto, 3 deslizadores de rejilla, texto, 3 métricas y CSV -->
     <section id="receptor" aria-label="Receptor óptico">
       <h2>Receptor</h2>
       <button type="button" id="boton-espejo" aria-pressed="false">Voltear cámara (Espejo)</button>
       <button type="button" id="boton-csv">Descargar CSV</button>
+
       <figure id="visor-camara" title="Haz clic para activar la webcam">
         <video id="video-webcam" autoplay playsinline muted></video>
         <canvas id="canvas-receptor" width="640" height="480"></canvas>
       </figure>
+
+      <fieldset id="controles-rejilla" aria-label="Calibración de rejilla">
+        <label for="deslizador-tamano-rejilla">
+          <span>Rejilla</span>
+          <input type="range" id="deslizador-tamano-rejilla" min="20" max="95" step="1" value="65" />
+          <output id="valor-tamano-rejilla">65%</output>
+        </label>
+        <label for="deslizador-pos-x">
+          <span>Pos X</span>
+          <input type="range" id="deslizador-pos-x" min="-45" max="45" step="1" value="0" />
+          <output id="valor-pos-x">0%</output>
+        </label>
+        <label for="deslizador-pos-y">
+          <span>Pos Y</span>
+          <input type="range" id="deslizador-pos-y" min="-45" max="45" step="1" value="0" />
+          <output id="valor-pos-y">0%</output>
+        </label>
+      </fieldset>
+
       <output id="texto-recibido" aria-live="polite"></output>
+
       <dl id="metricas">
         <dt>Bits/s</dt>
         <dd id="metrica-velocidad">0.0</dd>
