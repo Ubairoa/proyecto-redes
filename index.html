@@ -21,6 +21,13 @@
       <output id="estado-emisor" data-estado="reposo">REPOSO</output>
       <div id="matriz-emisor" class="matriz-4x4" role="img" aria-label="Matriz óptica 4 por 4"></div>
 
+      <!-- Mini-monitor de cámara del Emisor (visible cuando el modo Con ACK está activo) -->
+      <aside id="monitor-ack" aria-label="Monitor de cámara y brillo ACK" hidden>
+        <video id="video-emisor-ack" autoplay playsinline muted></video>
+        <output id="texto-brillo-ack">Brillo: 0 / Umbral: 35</output>
+        <meter id="barra-brillo-ack" min="0" max="255" value="0" high="80" optimum="220"></meter>
+      </aside>
+
       <form id="controles-emisor">
         <input type="text" id="entrada-mensaje" placeholder="Mensaje..." value="Hola Redes!" autocomplete="off" />
         <button type="submit" id="boton-enviar">Enviar</button>

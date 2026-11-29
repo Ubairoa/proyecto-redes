@@ -3,17 +3,14 @@
    CAPA DEL MODELO OSI / TCP-IP: CAPA DE APLICACIÓN E INTERFAZ DE USUARIO
 
    PROPÓSITO DEL ARCHIVO:
-   Orquesta la interfaz optimizada para dos portátiles enfrentados conectando
-   los controles del DOM con CapaFisica y CapaEnlace:
+   Conecta la interfaz minimalista con CapaFisica y CapaEnlace:
    1. Selector de rol superior: Modo Emisor, Modo Receptor y Modo Ambos.
-   2. Panel Emisor: pinta la matriz 4x4 (Blanco #FFFFFF / Negro #000000),
-      permite ajustar su tamaño (150px a 85vh), la velocidad de pulso
-      (150 ms a 1500 ms, defecto 500 ms) y elegir Simplex o Stop-and-Wait ARQ.
-   3. Panel Receptor: captura la webcam con getUserMedia(), soporta inversión
-      horizontal ("Voltear cámara (Espejo)"), superpone los 16 puntos de lectura
-      (borde negro y centro verde=1 / rojo=0) y permite calibrar la rejilla con
-      el ratón mediante 3 deslizadores (Tamaño 20%-95%, Posición X, Posición Y).
-   4. Telemetría en línea (Bits/s, Errores, Reenvíos) y exportación a CSV.
+   2. `reiniciarEstadoEmisor()`: limpieza total de temporizadores, banderas y
+      controles al pulsar Detener, al finalizar y al inicio de cada Enviar.
+   3. `iniciarCamara()`: enciende la webcam de forma garantizada (tanto para el
+      Receptor como para la mini-vista previa ACK del Emisor) y muestra errores
+      claros en rojo en la etiqueta de estado si falla o se deniega el permiso.
+   4. Monitor en vivo "Brillo vs. Umbral ACK" y logs detallados de estado.
    ============================================================================ */
 
 (function () {
@@ -23,13 +20,17 @@
   const CapaEnlace = window.CapaEnlace;
 
   // ==========================================================================
-  // 1. REFERENCIAS DIRECTAS A LOS ELEMENTOS DEL DOM
+  // 1. REFERENCIAS A LOS ELEMENTOS DEL DOM
   // ==========================================================================
   const botonesRol = document.querySelectorAll("#selector-rol button");
 
-  // Emisor
+  // Emisor y su mini-monitor de brillo ACK
   const matrizEmisor = document.getElementById("matriz-emisor");
   const estadoEmisor = document.getElementById("estado-emisor");
+  const monitorAck = document.getElementById("monitor-ack");
+  const videoEmisorAck = document.getElementById("video-emisor-ack");
+  const textoBrilloAck = document.getElementById("texto-brillo-ack");
+  const barraBrilloAck = document.getElementById("barra-brillo-ack");
   const formularioEmisor = document.getElementById("controles-emisor");
   const entradaMensaje = document.getElementById("entrada-mensaje");
   const botonEnviar = document.getElementById("boton-enviar");
@@ -58,27 +59,28 @@
 
   const ctxGuia = canvasGuia.getContext("2d");
 
-  // Canvas oculto fuera del DOM para muestrear los píxeles limpios del <video>
+  // Canvas interno fuera del DOM para muestrear píxeles limpios sin interferir con la guía
   const canvasMuestreo = document.createElement("canvas");
   const ctxMuestreo = canvasMuestreo.getContext("2d", { willReadFrequently: true });
 
   // ==========================================================================
-  // 2. ESTADO DE INTERFAZ Y CALIBRACIÓN EN MEMORIA
+  // 2. ESTADO GLOBAL DE LA INTERFAZ Y CÁMARA
   // ==========================================================================
   const celdasMatriz = [];
+  let flujoWebcam = null;
   let camaraActiva = false;
+  let promesaInicioCamara = null;
+  let bucleVideoEnMarcha = false;
   let espejoActivo = false;
-  let temporizadorAck = null;
+  let temporizadorAckVisual = null;
   let ultimaVelocidadBps = 0;
 
-  // Parámetros ajustables de la rejilla receptora (sin mover el portátil)
   const ajusteRejilla = {
     tamanoPorcentaje: 65,
     posicionX: 0,
     posicionY: 0
   };
 
-  // Últimos valores de autocalibración física para incluir en el informe CSV
   const calibracionFisica = {
     brilloBlanco: null,
     brilloNegro: null,
@@ -86,11 +88,12 @@
   };
 
   // ==========================================================================
-  // 3. INSTANCIACIÓN DE CAPA DE ENLACE (EMISOR Y RECEPTOR)
+  // 3. INSTANCIACIÓN DE LOS GESTORES DE CAPA DE ENLACE
   // ==========================================================================
   const gestorEmisor = new CapaEnlace.GestorEmisorStopAndWait({
     onPintarMatriz: pintarMatrizEmisor,
     onCambiarEstado: actualizarEstadoEmisor,
+    onActualizarBrilloAck: actualizarMonitorBrilloAck,
     onActualizarTelemetria: function () {
       if (gestorEmisor.velocidadUtilBps > 0) {
         ultimaVelocidadBps = gestorEmisor.velocidadUtilBps;
@@ -98,9 +101,7 @@
       actualizarMetricasDom();
     },
     onFinalizar: function () {
-      botonEnviar.textContent = "Enviar";
-      entradaMensaje.disabled = false;
-      checkboxSimplex.disabled = false;
+      habilitarControlesEmisor();
     }
   });
 
@@ -118,35 +119,73 @@
   });
 
   // ==========================================================================
-  // 4. SELECTOR DE ROL (MODO EMISOR / MODO RECEPTOR / MODO AMBOS)
+  // 4. REINICIO LIMPIO DEL EMISOR (SOLUCIÓN RAÍZ A BLOQUEOS ENTRE PRUEBAS)
   // ==========================================================================
 
+  /** Rehabilita el botón Enviar y los controles del Emisor tras detener o terminar. */
+  function habilitarControlesEmisor() {
+    botonEnviar.textContent = "Enviar";
+    botonEnviar.disabled = false;
+    entradaMensaje.disabled = false;
+    checkboxSimplex.disabled = false;
+  }
+
   /**
-   * Cambia el rol visible de la interfaz mediante el atributo `data-rol` en <body>.
-   *
-   * ENTRADAS:
-   * - nuevoRol (string): "emisor", "receptor" o "ambos".
+   * REINICIO COMPLETO DEL ESTADO DEL EMISOR:
+   * - Limpia todos los setTimeout/setInterval activos en CapaEnlace.
+   * - Restablece `transmitiendo = false` y `esperandoACK = false`.
+   * - Devuelve la matriz 4x4 a REPOSO.
+   * - Rehabilita el botón "Enviar" y los campos de entrada.
+   * Se llama al pulsar "Detener", al acabar un mensaje y al empezar cada "Enviar".
    */
+  function reiniciarEstadoEmisor(mantenerEstadoVisual) {
+    gestorEmisor.reiniciarEstadoEmisor(Boolean(mantenerEstadoVisual));
+    habilitarControlesEmisor();
+  }
+
+  // ==========================================================================
+  // 5. SELECTOR DE ROL Y VISIBILIDAD DEL MINI-MONITOR ACK
+  // ==========================================================================
+
   function seleccionarRol(nuevoRol) {
     document.body.dataset.rol = nuevoRol;
 
     for (let i = 0; i < botonesRol.length; i++) {
       const boton = botonesRol[i];
-      const activo = boton.dataset.rol === nuevoRol;
-      boton.setAttribute("aria-pressed", String(activo));
+      boton.setAttribute("aria-pressed", String(boton.dataset.rol === nuevoRol));
     }
 
-    // Si el usuario entra a Receptor o Ambos y la cámara aún no arrancó, la activamos
-    if (nuevoRol !== "emisor" && !camaraActiva) {
-      activarWebcam();
+    // Aseguramos reproducción en el <video> visible del nuevo rol
+    sincronizarVisibilidadMonitorAck();
+    if (nuevoRol !== "emisor" || !checkboxSimplex.checked) {
+      iniciarCamara(false);
     }
   }
 
+  /** Muestra la mini-vista previa + barra de brillo ACK siempre que Con ACK esté activo. */
+  function sincronizarVisibilidadMonitorAck() {
+    const modoConAck = !checkboxSimplex.checked;
+    monitorAck.hidden = !modoConAck;
+
+    if (modoConAck && flujoWebcam !== null) {
+      asegurarReproduccionVideo(videoEmisorAck);
+    }
+  }
+
+  /** Actualiza la barra y lectura en vivo "Brillo detectado vs. Umbral ACK". */
+  function actualizarMonitorBrilloAck(info) {
+    if (monitorAck.hidden) {
+      return;
+    }
+    textoBrilloAck.textContent = `Brillo: ${info.brilloActual} / Umbral: ${info.umbralAck}`;
+    barraBrilloAck.value = Math.max(0, Math.min(255, info.brilloActual));
+    barraBrilloAck.high = Math.max(1, Math.min(254, info.umbralAck));
+  }
+
   // ==========================================================================
-  // 5. MATRIZ ÓPTICA 4x4 DEL EMISOR Y TAMAÑO REGULABLE (150px a 85vh)
+  // 6. MATRIZ ÓPTICA 4x4 DEL EMISOR Y ESTADOS DE DEPURACIÓN VISIBLES
   // ==========================================================================
 
-  /** Crea las 16 celdas de la matriz 4x4 y pinta el estado inicial REPOSO. */
   function inicializarMatriz() {
     matrizEmisor.innerHTML = "";
     celdasMatriz.length = 0;
@@ -161,16 +200,12 @@
     pintarMatrizEmisor(CapaEnlace.obtenerMatrizReposo());
   }
 
-  /** Actualiza instantáneamente las 16 celdas: 1 = Blanco (#FFFFFF), 0 = Negro (#000000). */
   function pintarMatrizEmisor(bits16) {
     for (let i = 0; i < CapaFisica.TOTAL_CELDAS; i++) {
       celdasMatriz[i].className = bits16[i] === 1 ? "celda-bit-1" : "celda-bit-0";
     }
   }
 
-  /**
-   * Ajusta la variable CSS `--escala-matriz` (0 = 150px, 1 = 85vh) según el deslizador.
-   */
   function actualizarTamanoMatriz() {
     const porcentaje = Number(deslizadorTamanoMatriz.value);
     const escala = porcentaje / 100;
@@ -181,16 +216,21 @@
     } else if (porcentaje === 100) {
       valorTamanoMatriz.textContent = "85vh";
     } else {
-      const vhAproximado = Math.round(20 + escala * 65);
-      valorTamanoMatriz.textContent = `${vhAproximado}vh`;
+      valorTamanoMatriz.textContent = `${Math.round(20 + escala * 65)}vh`;
     }
   }
 
-  /** Actualiza la etiqueta corta de estado y su color semántico. */
-  function actualizarEstadoEmisor(codigoEstado, textoCorto) {
-    estadoEmisor.textContent = textoCorto;
+  /**
+   * Muestra en la etiqueta superior del Emisor exactamente qué ocurre en cada paso
+   * (ej. "Iniciando cámara...", "Enviando Preámbulo...", "Trama 1/4: Esperando ACK...",
+   * o en rojo si ocurre algún error de permisos o de cámara).
+   */
+  function actualizarEstadoEmisor(codigoEstado, textoVisible) {
+    estadoEmisor.textContent = textoVisible;
 
-    if (codigoEstado === CapaEnlace.ESTADOS_EMISOR.ESPERANDO_ACK) {
+    if (codigoEstado === CapaEnlace.ESTADOS_EMISOR.ERROR) {
+      estadoEmisor.dataset.estado = "error";
+    } else if (codigoEstado === CapaEnlace.ESTADOS_EMISOR.ESPERANDO_ACK) {
       estadoEmisor.dataset.estado = "ack";
     } else if (codigoEstado === CapaEnlace.ESTADOS_EMISOR.RETRANSMITIENDO) {
       estadoEmisor.dataset.estado = "retransmitiendo";
@@ -203,23 +243,21 @@
     }
   }
 
-  /** Muestra el cuadrado blanco brillante ACK durante 350 ms mediante CSS puro. */
   function mostrarDestelloAck(duracionMs) {
-    if (temporizadorAck !== null) {
-      clearTimeout(temporizadorAck);
+    if (temporizadorAckVisual !== null) {
+      clearTimeout(temporizadorAckVisual);
     }
     document.body.classList.add("ack-activo");
-    temporizadorAck = setTimeout(function () {
+    temporizadorAckVisual = setTimeout(function () {
       document.body.classList.remove("ack-activo");
-      temporizadorAck = null;
+      temporizadorAckVisual = null;
     }, duracionMs || CapaEnlace.DURACION_ACK_MS);
   }
 
   // ==========================================================================
-  // 6. WEBCAM, CORRECCIÓN ESPEJO Y REJILLA SUPERPUESTA AJUSTABLE (X, Y, TAMAÑO)
+  // 7. ENCENDIDO GARANTIZADO DE WEBCAM (`iniciarCamara`) Y LECTURA ÓPTICA
   // ==========================================================================
 
-  /** Dibuja un aviso claro centrado sobre el canvas si la cámara no está encendida. */
   function dibujarAvisoCamara(mensaje) {
     ctxGuia.clearRect(0, 0, canvasGuia.width, canvasGuia.height);
     ctxGuia.fillStyle = "rgba(255, 255, 255, 0.58)";
@@ -229,95 +267,182 @@
     ctxGuia.fillText(mensaje, canvasGuia.width / 2, canvasGuia.height / 2);
   }
 
-  /** Solicita la webcam mediante getUserMedia() e inicia el bucle de lectura óptica. */
-  async function activarWebcam() {
-    if (camaraActiva) {
+  /** Asigna el flujo de webcam a un elemento <video> y garantiza su reproducción. */
+  async function asegurarReproduccionVideo(elementoVideo) {
+    if (!elementoVideo || flujoWebcam === null) {
       return;
     }
-
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      dibujarAvisoCamara("Requiere HTTPS o localhost para usar la webcam");
-      return;
+    if (elementoVideo.srcObject !== flujoWebcam) {
+      elementoVideo.srcObject = flujoWebcam;
     }
-
     try {
-      const flujo = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: "user", width: { ideal: 640 }, height: { ideal: 480 } },
-        audio: false
-      });
-
-      videoWebcam.srcObject = flujo;
-      await videoWebcam.play();
-
-      const ancho = videoWebcam.videoWidth || 640;
-      const alto = videoWebcam.videoHeight || 480;
-
-      canvasGuia.width = ancho;
-      canvasGuia.height = alto;
-      canvasMuestreo.width = ancho;
-      canvasMuestreo.height = alto;
-      visorCamara.style.aspectRatio = `${ancho} / ${alto}`;
-
-      camaraActiva = true;
-      requestAnimationFrame(bucleLecturaOptica);
-    } catch (error) {
-      dibujarAvisoCamara("Haz clic aquí para activar la webcam");
+      await elementoVideo.play();
+    } catch (_errorAutoplay) {
+      // Si el <video> está oculto por rol, se reproducirá al hacerse visible
     }
   }
 
   /**
-   * Bucle de visión artificial ejecutado en cada fotograma (~30-60 FPS):
-   * 1) Dibuja el fotograma actual en el canvas interno (aplicando espejo si está activo).
-   * 2) Calcula las 16 coordenadas usando Tamaño, Pos X y Pos Y actuales.
-   * 3) Lee los 16 brillos y aplica autocalibración dinámica en CapaFisica.
-   * 4) Entrega el brillo central al Emisor (ACK) y la lectura al Receptor (CapaEnlace).
-   * 5) Dibuja en el canvas superpuesto la rejilla y los 16 puntos (borde negro,
-   *    centro verde si lee 1 o rojo si lee 0).
+   * Devuelve el elemento <video> actualmente visible y con fotogramas listos.
+   * Decisión clave: en Modo Emisor el panel Receptor tiene `display: none`, así
+   * que leemos directamente de `#video-emisor-ack` (siempre visible en modo ACK)
+   * para evitar que el navegador pause los fotogramas de vídeo.
    */
+  function obtenerVideoActivoParaMuestreo() {
+    const rolActual = document.body.dataset.rol;
+    if (rolActual === "emisor" && videoEmisorAck.readyState >= 2 && videoEmisorAck.videoWidth > 0) {
+      return videoEmisorAck;
+    }
+    if (videoWebcam.readyState >= 2 && videoWebcam.videoWidth > 0) {
+      return videoWebcam;
+    }
+    if (videoEmisorAck.readyState >= 2 && videoEmisorAck.videoWidth > 0) {
+      return videoEmisorAck;
+    }
+    return null;
+  }
+
+  /**
+   * Enciende la webcam de forma segura y compartida entre el Receptor y el
+   * mini-monitor ACK del Emisor.
+   *
+   * ENTRADAS:
+   * - mostrarErrorEnEmisor (boolean): si es true (al pulsar Enviar con ACK),
+   *   muestra cualquier error en rojo directamente en la etiqueta del Emisor.
+   *
+   * SALIDA:
+   * - (Promise<boolean>): true si la cámara está lista; false si falló.
+   */
+  async function iniciarCamara(mostrarErrorEnEmisor) {
+    // Si ya está encendida con pistas activas, aseguramos ambos <video> y devolvemos true
+    if (camaraActiva && flujoWebcam !== null && flujoWebcam.active) {
+      await asegurarReproduccionVideo(videoWebcam);
+      await asegurarReproduccionVideo(videoEmisorAck);
+      return true;
+    }
+
+    // Evita lanzar dos peticiones getUserMedia simultáneas
+    if (promesaInicioCamara !== null) {
+      return promesaInicioCamara;
+    }
+
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      const msg = "Error: La webcam requiere HTTPS o localhost";
+      dibujarAvisoCamara(msg);
+      if (mostrarErrorEnEmisor) {
+        actualizarEstadoEmisor(CapaEnlace.ESTADOS_EMISOR.ERROR, msg);
+      }
+      return false;
+    }
+
+    promesaInicioCamara = (async function () {
+      try {
+        flujoWebcam = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: "user", width: { ideal: 640 }, height: { ideal: 480 } },
+          audio: false
+        });
+
+        await asegurarReproduccionVideo(videoWebcam);
+        await asegurarReproduccionVideo(videoEmisorAck);
+
+        const videoRef = obtenerVideoActivoParaMuestreo() || videoWebcam;
+        const ancho = videoRef.videoWidth || 640;
+        const alto = videoRef.videoHeight || 480;
+
+        canvasGuia.width = ancho;
+        canvasGuia.height = alto;
+        canvasMuestreo.width = ancho;
+        canvasMuestreo.height = alto;
+        visorCamara.style.aspectRatio = `${ancho} / ${alto}`;
+
+        camaraActiva = true;
+
+        if (!bucleVideoEnMarcha) {
+          bucleVideoEnMarcha = true;
+          requestAnimationFrame(bucleLecturaOptica);
+        }
+
+        return true;
+      } catch (error) {
+        camaraActiva = false;
+        flujoWebcam = null;
+
+        let mensajeError = "Error: No se pudo activar la webcam";
+        if (error && (error.name === "NotAllowedError" || error.name === "PermissionDeniedError")) {
+          mensajeError = "Error: Permiso de cámara denegado";
+        } else if (error && error.name === "NotFoundError") {
+          mensajeError = "Error: No se encontró ninguna webcam";
+        }
+
+        dibujarAvisoCamara(mensajeError + " (haz clic para reintentar)");
+        if (mostrarErrorEnEmisor) {
+          actualizarEstadoEmisor(CapaEnlace.ESTADOS_EMISOR.ERROR, mensajeError);
+        }
+        return false;
+      } finally {
+        promesaInicioCamara = null;
+      }
+    })();
+
+    return promesaInicioCamara;
+  }
+
+  /** Bucle continuo (~30-60 FPS) de muestreo de brillo ACK y decodificación de matriz 4x4. */
   function bucleLecturaOptica(ahoraMs) {
     if (!camaraActiva) {
+      bucleVideoEnMarcha = false;
       return;
     }
 
-    const ancho = canvasMuestreo.width;
-    const alto = canvasMuestreo.height;
+    const videoFuente = obtenerVideoActivoParaMuestreo();
+    if (videoFuente !== null) {
+      const ancho = videoFuente.videoWidth || 640;
+      const alto = videoFuente.videoHeight || 480;
 
-    ctxMuestreo.save();
-    if (espejoActivo) {
-      ctxMuestreo.translate(ancho, 0);
-      ctxMuestreo.scale(-1, 1);
+      if (canvasMuestreo.width !== ancho || canvasMuestreo.height !== alto) {
+        canvasMuestreo.width = ancho;
+        canvasMuestreo.height = alto;
+        canvasGuia.width = ancho;
+        canvasGuia.height = alto;
+        visorCamara.style.aspectRatio = `${ancho} / ${alto}`;
+      }
+
+      ctxMuestreo.save();
+      if (espejoActivo) {
+        ctxMuestreo.translate(ancho, 0);
+        ctxMuestreo.scale(-1, 1);
+      }
+      ctxMuestreo.drawImage(videoFuente, 0, 0, ancho, alto);
+      ctxMuestreo.restore();
+
+      // 1. Lectura del brillo central para el monitor y la detección de ACK del Emisor
+      const brilloCentral = CapaFisica.calcularBrilloZonaCentral(ctxMuestreo, ancho, alto);
+      gestorEmisor.notificarBrilloCentralWebcam(brilloCentral);
+
+      // 2. Si el panel Receptor está visible (Modo Receptor o Ambos), decodificamos la matriz 4x4
+      if (document.body.dataset.rol !== "emisor") {
+        const geometria = CapaFisica.calcularCoordenadasCuadricula(
+          ancho,
+          alto,
+          ajusteRejilla.tamanoPorcentaje,
+          ajusteRejilla.posicionX,
+          ajusteRejilla.posicionY
+        );
+        const brillos = CapaFisica.leerBrillosMatriz4x4(ctxMuestreo, ancho, alto, geometria);
+        const lectura = CapaFisica.decodificarMatrizDesdeBrillos(brillos);
+
+        calibracionFisica.brilloBlanco = lectura.brilloBlanco;
+        calibracionFisica.brilloNegro = lectura.brilloNegro;
+        calibracionFisica.umbral = lectura.umbral;
+
+        gestorReceptor.procesarLecturaMatriz(lectura, ahoraMs);
+        dibujarRejillaSuperpuesta(geometria, lectura);
+      }
     }
-    ctxMuestreo.drawImage(videoWebcam, 0, 0, ancho, alto);
-    ctxMuestreo.restore();
-
-    const geometria = CapaFisica.calcularCoordenadasCuadricula(
-      ancho,
-      alto,
-      ajusteRejilla.tamanoPorcentaje,
-      ajusteRejilla.posicionX,
-      ajusteRejilla.posicionY
-    );
-
-    const brillos = CapaFisica.leerBrillosMatriz4x4(ctxMuestreo, ancho, alto, geometria);
-    const lectura = CapaFisica.decodificarMatrizDesdeBrillos(brillos);
-
-    calibracionFisica.brilloBlanco = lectura.brilloBlanco;
-    calibracionFisica.brilloNegro = lectura.brilloNegro;
-    calibracionFisica.umbral = lectura.umbral;
-
-    const brilloCentral = CapaFisica.calcularBrilloZonaCentral(ctxMuestreo, ancho, alto);
-    gestorEmisor.notificarBrilloCentralWebcam(brilloCentral);
-    gestorReceptor.procesarLecturaMatriz(lectura, ahoraMs);
-
-    dibujarRejillaSuperpuesta(geometria, lectura);
 
     requestAnimationFrame(bucleLecturaOptica);
   }
 
-  /**
-   * Pinta sobre el <canvas> transparente la cuadrícula 4x4 y los 16 puntos exactos
-   * de lectura con borde negro y centro verde (1) o rojo (0).
-   */
   function dibujarRejillaSuperpuesta(geometria, lectura) {
     const x0 = geometria.origenX;
     const y0 = geometria.origenY;
@@ -326,14 +451,12 @@
 
     ctxGuia.clearRect(0, 0, canvasGuia.width, canvasGuia.height);
 
-    // Marco exterior: verde brillante si las 4 esquinas de anclaje están bien encajadas
     ctxGuia.strokeStyle = lectura.senalValida
       ? "rgba(48, 209, 88, 0.95)"
       : "rgba(255, 255, 255, 0.4)";
     ctxGuia.lineWidth = lectura.senalValida ? 2 : 1.5;
     ctxGuia.strokeRect(x0, y0, lado, lado);
 
-    // Divisiones internas de la rejilla 4x4
     ctxGuia.strokeStyle = "rgba(255, 255, 255, 0.28)";
     ctxGuia.lineWidth = 1;
     ctxGuia.beginPath();
@@ -345,7 +468,6 @@
     }
     ctxGuia.stroke();
 
-    // 16 puntos de lectura: borde negro y centro verde (1) o rojo (0)
     for (let i = 0; i < geometria.centrosCeldas.length; i++) {
       const punto = geometria.centrosCeldas[i];
       const bit = lectura.bitsMatriz[i];
@@ -359,7 +481,6 @@
       ctxGuia.stroke();
     }
 
-    // Marcas compactas de las esquinas de anclaje, reloj y paridades
     ctxGuia.font = "700 10px ui-monospace, SFMono-Regular, Consolas, monospace";
     ctxGuia.fillStyle = "rgba(255, 255, 255, 0.88)";
     ctxGuia.textAlign = "left";
@@ -375,17 +496,15 @@
   }
 
   // ==========================================================================
-  // 7. TELEMETRÍA EN LÍNEA Y EXPORTACIÓN CSV
+  // 8. TELEMETRÍA EN LÍNEA Y EXPORTACIÓN CSV
   // ==========================================================================
 
-  /** Actualiza los 3 contadores en línea: Bits/s, Errores y Reenvíos. */
   function actualizarMetricasDom() {
     metricaVelocidad.textContent = ultimaVelocidadBps.toFixed(1);
     metricaErrores.textContent = String(gestorReceptor.tramasCorruptasDescartadas);
     metricaReenvios.textContent = String(gestorEmisor.retransmisiones);
   }
 
-  /** Genera y descarga el informe experimental completo en formato .CSV (UTF-8 con BOM). */
   function descargarInformeCsv() {
     const fecha = new Date().toISOString();
     const modo = gestorEmisor.modoSimplex ? "Simplex (sin ACK)" : "Stop-and-Wait ARQ (con ACK)";
@@ -428,8 +547,59 @@
   }
 
   // ==========================================================================
-  // 8. ASIGNACIÓN DE EVENTOS Y ARRANQUE INICIAL
+  // 9. MANEJADOR DE ENVÍO / DETENCIÓN Y EVENTOS DE INTERFAZ
   // ==========================================================================
+
+  /**
+   * Gestiona el clic en Enviar / Detener:
+   * - Si ya está transmitiendo -> llama a reiniciarEstadoEmisor() para detener limpio.
+   * - Si va a enviar -> llama primero a reiniciarEstadoEmisor() para limpiar restos,
+   *   enciende la cámara si estamos Con ACK y arranca la transmisión con logs en vivo.
+   */
+  async function manejarAccionEnviarODetener(evento) {
+    evento.preventDefault();
+
+    // Si estaba transmitiendo, este clic actúa como "Detener"
+    if (gestorEmisor.estaTransmitiendo()) {
+      reiniciarEstadoEmisor(false);
+      return;
+    }
+
+    // Limpieza preventiva total antes de cada nuevo intento de envío
+    reiniciarEstadoEmisor(false);
+
+    const texto = entradaMensaje.value.trim();
+    if (texto.length === 0) {
+      actualizarEstadoEmisor(CapaEnlace.ESTADOS_EMISOR.ERROR, "Error: Escribe un mensaje primero");
+      return;
+    }
+
+    const modoConAck = !checkboxSimplex.checked;
+    gestorEmisor.establecerModoSimplex(!modoConAck);
+    gestorReceptor.establecerModoSimplex(!modoConAck);
+
+    // Si está en modo Con ACK (Stop-and-Wait), garantizamos que la webcam esté encendida
+    if (modoConAck) {
+      sincronizarVisibilidadMonitorAck();
+      actualizarEstadoEmisor(CapaEnlace.ESTADOS_EMISOR.PREAMBULO, "Iniciando cámara...");
+      botonEnviar.disabled = true;
+
+      const camaraLista = await iniciarCamara(true);
+      botonEnviar.disabled = false;
+
+      if (!camaraLista) {
+        // El error exacto ya se mostró en rojo en la etiqueta de estado
+        return;
+      }
+    }
+
+    const iniciado = gestorEmisor.iniciarTransmision(texto);
+    if (iniciado) {
+      botonEnviar.textContent = "Detener";
+      entradaMensaje.disabled = true;
+      checkboxSimplex.disabled = true;
+    }
+  }
 
   // Selector de rol superior
   for (let i = 0; i < botonesRol.length; i++) {
@@ -438,26 +608,8 @@
     });
   }
 
-  // Formulario del Emisor (botón Enviar / Detener y tecla Enter)
-  formularioEmisor.addEventListener("submit", function (evento) {
-    evento.preventDefault();
-
-    if (gestorEmisor.estaTransmitiendo()) {
-      gestorEmisor.detenerTransmision();
-      return;
-    }
-
-    const texto = entradaMensaje.value.trim();
-    if (texto.length === 0) {
-      return;
-    }
-
-    if (gestorEmisor.iniciarTransmision(texto)) {
-      botonEnviar.textContent = "Detener";
-      entradaMensaje.disabled = true;
-      checkboxSimplex.disabled = true;
-    }
-  });
+  // Envío / Detención (tanto clic en botón como Enter en el campo de texto)
+  formularioEmisor.addEventListener("submit", manejarAccionEnviarODetener);
 
   // Deslizador de velocidad de pulso (150 ms a 1500 ms, defecto 500 ms)
   deslizadorPulso.addEventListener("input", function () {
@@ -467,24 +619,35 @@
     gestorReceptor.establecerTiempoPulsoReferencia(ms);
   });
 
-  // Deslizador de tamaño de matriz (150px hasta 85vh)
+  // Deslizador de tamaño de matriz (150px a 85vh)
   deslizadorTamanoMatriz.addEventListener("input", actualizarTamanoMatriz);
 
-  // Interruptor Simplex / Con ACK
+  // Interruptor Simplex / Con ACK: al activar Con ACK encendemos la cámara y el mini-monitor
   checkboxSimplex.addEventListener("change", function () {
     const esSimplex = checkboxSimplex.checked;
     gestorEmisor.establecerModoSimplex(esSimplex);
     gestorReceptor.establecerModoSimplex(esSimplex);
+    sincronizarVisibilidadMonitorAck();
+
+    if (!esSimplex) {
+      actualizarEstadoEmisor(CapaEnlace.ESTADOS_EMISOR.PREAMBULO, "Iniciando cámara...");
+      iniciarCamara(true).then(function (ok) {
+        if (ok && !gestorEmisor.estaTransmitiendo()) {
+          actualizarEstadoEmisor(CapaEnlace.ESTADOS_EMISOR.REPOSO, "REPOSO (Cámara ACK lista)");
+        }
+      });
+    } else if (!gestorEmisor.estaTransmitiendo()) {
+      actualizarEstadoEmisor(CapaEnlace.ESTADOS_EMISOR.REPOSO, "REPOSO");
+    }
   });
 
-  // Botón "Voltear cámara (Espejo)"
+  // Controles del Receptor
   botonEspejo.addEventListener("click", function () {
     espejoActivo = !espejoActivo;
     visorCamara.classList.toggle("espejo", espejoActivo);
     botonEspejo.setAttribute("aria-pressed", String(espejoActivo));
   });
 
-  // 3 deslizadores de calibración fina de rejilla debajo del vídeo
   deslizadorTamanoRejilla.addEventListener("input", function () {
     ajusteRejilla.tamanoPorcentaje = Number(deslizadorTamanoRejilla.value);
     valorTamanoRejilla.textContent = `${ajusteRejilla.tamanoPorcentaje}%`;
@@ -500,10 +663,12 @@
     valorPosY.textContent = `${ajusteRejilla.posicionY}%`;
   });
 
-  visorCamara.addEventListener("click", activarWebcam);
+  visorCamara.addEventListener("click", function () {
+    iniciarCamara(false);
+  });
   botonCsv.addEventListener("click", descargarInformeCsv);
 
-  // Inicialización de valores por defecto y arranque
+  // Arranque inicial limpio
   gestorEmisor.establecerTiempoPulso(Number(deslizadorPulso.value));
   gestorReceptor.establecerTiempoPulsoReferencia(Number(deslizadorPulso.value));
   gestorEmisor.establecerModoSimplex(checkboxSimplex.checked);
@@ -511,7 +676,8 @@
 
   inicializarMatriz();
   actualizarTamanoMatriz();
+  sincronizarVisibilidadMonitorAck();
   actualizarMetricasDom();
   dibujarAvisoCamara("Haz clic para activar la webcam");
-  activarWebcam();
+  iniciarCamara(false);
 })();

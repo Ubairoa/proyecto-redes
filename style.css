@@ -194,10 +194,11 @@ h2 {
    ============================================================================ */
 #emisor {
   grid-template-columns: 1fr auto;
-  grid-template-rows: auto 1fr auto;
+  grid-template-rows: auto 1fr auto auto;
   grid-template-areas:
-    "titulo   estado"
-    "matriz   matriz"
+    "titulo    estado"
+    "matriz    matriz"
+    "monitor   monitor"
     "controles controles";
 }
 
@@ -265,6 +266,103 @@ h2 {
 }
 #estado-emisor[data-estado="completado"]::before {
   background-color: var(--acento-ok);
+}
+
+#estado-emisor[data-estado="error"] {
+  border-color: rgba(255, 69, 58, 0.6);
+  background-color: rgba(255, 69, 58, 0.14);
+  color: var(--acento-error);
+}
+#estado-emisor[data-estado="error"]::before {
+  background-color: var(--acento-error);
+}
+
+/* ============================================================================
+   MINI-MONITOR DE WEBCAM Y BARRA "BRILLO VS UMBRAL ACK" DEL EMISOR
+   Visible automáticamente en modo Con ACK para verificar que la cámara vive
+   y reacciona a la luz del otro portátil sin tapar la matriz 4x4.
+   ============================================================================ */
+#monitor-ack {
+  grid-area: monitor;
+  display: grid;
+  grid-template-columns: 76px 1fr;
+  grid-template-rows: auto auto;
+  align-items: center;
+  gap: 4px 10px;
+  padding: 6px 10px;
+  background-color: var(--superficie-control);
+  border: 1px solid var(--borde-capilar);
+  border-radius: var(--radio-control);
+}
+
+#monitor-ack[hidden] {
+  display: none;
+}
+
+#video-emisor-ack {
+  grid-column: 1;
+  grid-row: 1 / 3;
+  width: 76px;
+  height: 52px;
+  object-fit: cover;
+  background-color: #000000;
+  border: 1px solid var(--borde-capilar);
+  border-radius: 6px;
+}
+
+#texto-brillo-ack {
+  grid-column: 2;
+  grid-row: 1;
+  font-family: var(--fuente-mono);
+  font-size: 0.72rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--texto-primario);
+}
+
+#barra-brillo-ack {
+  grid-column: 2;
+  grid-row: 2;
+  position: relative;
+  width: 100%;
+  height: 10px;
+  border-radius: 999px;
+  overflow: hidden;
+  appearance: none;
+  -webkit-appearance: none;
+  background-color: rgba(255, 255, 255, 0.12);
+}
+
+#barra-brillo-ack::-webkit-meter-bar {
+  background: rgba(255, 255, 255, 0.12);
+  border-radius: 999px;
+  border: none;
+}
+
+#barra-brillo-ack::-webkit-meter-optimum-value {
+  background: var(--acento-ok);
+  border-radius: 999px;
+}
+
+#barra-brillo-ack::-webkit-meter-suboptimum-value {
+  background: var(--acento-envio);
+  border-radius: 999px;
+}
+
+#barra-brillo-ack::-moz-meter-bar {
+  background: var(--acento-envio);
+  border-radius: 999px;
+}
+
+/* En Modo Emisor situamos el mini-monitor flotando en la esquina inferior-derecha */
+body[data-rol="emisor"] #monitor-ack {
+  position: fixed;
+  right: 16px;
+  bottom: 72px;
+  width: 260px;
+  z-index: 50;
+  background-color: rgba(7, 7, 9, 0.92);
+  border-color: var(--borde-fuerte);
 }
 
 /* ============================================================================
