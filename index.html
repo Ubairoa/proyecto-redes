@@ -102,6 +102,32 @@
     </section>
   </main>
 
+  <!-- TABLA PERSISTENTE DE HISTORIAL DE PRUEBAS (guardada en localStorage) -->
+  <details id="panel-historial" aria-label="Historial de métricas guardadas">
+    <summary>Historial de pruebas (<span id="contador-pruebas">0</span>)</summary>
+    <menu>
+      <button type="button" id="boton-csv-historial">Exportar tabla CSV</button>
+      <button type="button" id="boton-limpiar-historial">Limpiar historial</button>
+    </menu>
+    <table id="tabla-historial">
+      <thead>
+        <tr>
+          <th>#</th>
+          <th>Hora</th>
+          <th>Rol</th>
+          <th>Modo</th>
+          <th>Pulso</th>
+          <th>Bits/s</th>
+          <th>Tramas</th>
+          <th>Errores</th>
+          <th>Reenvíos</th>
+          <th>Mensaje</th>
+        </tr>
+      </thead>
+      <tbody id="cuerpo-historial"></tbody>
+    </table>
+  </details>
+
   <script src="capa_fisica.js"></script>
   <script src="capa_enlace.js"></script>
   <script src="app.js"></script>

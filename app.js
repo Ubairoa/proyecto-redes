@@ -62,6 +62,14 @@
   const metricaErrores = document.getElementById("metrica-errores");
   const metricaReenvios = document.getElementById("metrica-reenvios");
 
+  // Tabla persistente de historial de pruebas
+  const contadorPruebas = document.getElementById("contador-pruebas");
+  const cuerpoHistorial = document.getElementById("cuerpo-historial");
+  const botonCsvHistorial = document.getElementById("boton-csv-historial");
+  const botonLimpiarHistorial = document.getElementById("boton-limpiar-historial");
+
+  const CLAVE_STORAGE_HISTORIAL = "lifi_historial_metricas_v1";
+
   const ctxGuia = canvasGuia.getContext("2d");
 
   // Canvas interno fuera del DOM para muestrear píxeles limpios sin interferir con la guía
@@ -92,6 +100,9 @@
     umbral: null
   };
 
+  /** Lista persistente de pruebas completadas (se guarda en localStorage). */
+  let historialPruebas = [];
+
   // ==========================================================================
   // 3. INSTANCIACIÓN DE LOS GESTORES DE CAPA DE ENLACE
   // ==========================================================================
@@ -105,6 +116,7 @@
       }
       actualizarMetricasDom();
     },
+    onPruebaCompletada: guardarPruebaEnHistorial,
     onFinalizar: function () {
       habilitarControlesEmisor();
     }
@@ -121,7 +133,8 @@
         ultimaVelocidadBps = gestorReceptor.velocidadRecepcionBps;
       }
       actualizarMetricasDom();
-    }
+    },
+    onPruebaCompletada: guardarPruebaEnHistorial
   });
 
   // ==========================================================================
@@ -509,13 +522,125 @@
   }
 
   // ==========================================================================
-  // 8. TELEMETRÍA EN LÍNEA Y EXPORTACIÓN CSV
+  // 8. TELEMETRÍA EN LÍNEA, TABLA DE HISTORIAL (localStorage) Y EXPORTACIÓN CSV
   // ==========================================================================
+
+  /** Recupera las pruebas guardadas previamente en localStorage al cargar la página. */
+  function cargarHistorialPruebas() {
+    try {
+      const guardado = localStorage.getItem(CLAVE_STORAGE_HISTORIAL);
+      if (guardado) {
+        const parsed = JSON.parse(guardado);
+        if (Array.isArray(parsed)) {
+          historialPruebas = parsed;
+        }
+      }
+    } catch (_errorStorage) {
+      historialPruebas = [];
+    }
+    renderizarTablaHistorial();
+  }
+
+  /** Persiste el arreglo de pruebas en localStorage de forma segura. */
+  function persistirHistorialPruebas() {
+    try {
+      localStorage.setItem(CLAVE_STORAGE_HISTORIAL, JSON.stringify(historialPruebas));
+    } catch (_errorStorage) {
+      // Si el navegador bloquea localStorage, la tabla sigue funcionando en memoria
+    }
+  }
+
+  /**
+   * Registra una transmisión completada (de Emisor o de Receptor) en el historial
+   * persistente y actualiza la tabla visible al instante.
+   */
+  function guardarPruebaEnHistorial(resumen) {
+    const ahora = new Date();
+    const registro = {
+      hora: ahora.toTimeString().slice(0, 8),
+      fechaIso: ahora.toISOString(),
+      rol: resumen.rol,
+      modo: resumen.modo,
+      pulsoMs: resumen.pulsoMs,
+      velocidadBps: resumen.velocidadBps,
+      tramas: resumen.tramas,
+      errores: resumen.errores,
+      reenvios: resumen.reenvios,
+      mensaje: resumen.mensaje,
+      brilloBlanco:
+        calibracionFisica.brilloBlanco !== null ? Number(calibracionFisica.brilloBlanco.toFixed(1)) : "N/A",
+      brilloNegro:
+        calibracionFisica.brilloNegro !== null ? Number(calibracionFisica.brilloNegro.toFixed(1)) : "N/A",
+      umbral: calibracionFisica.umbral !== null ? Number(calibracionFisica.umbral.toFixed(1)) : "N/A"
+    };
+
+    historialPruebas.push(registro);
+    persistirHistorialPruebas();
+    renderizarTablaHistorial();
+  }
+
+  /** Dibuja todas las filas guardadas en `#cuerpo-historial` (más reciente primero). */
+  function renderizarTablaHistorial() {
+    contadorPruebas.textContent = String(historialPruebas.length);
+    cuerpoHistorial.innerHTML = "";
+
+    if (historialPruebas.length === 0) {
+      const filaVacia = document.createElement("tr");
+      const celda = document.createElement("td");
+      celda.colSpan = 10;
+      celda.className = "fila-vacia";
+      celda.textContent = "Aún no hay pruebas guardadas. Completa un envío o recepción para registrarlo aquí.";
+      filaVacia.appendChild(celda);
+      cuerpoHistorial.appendChild(filaVacia);
+      return;
+    }
+
+    // Mostramos primero la prueba más reciente para consultarla de inmediato
+    for (let i = historialPruebas.length - 1; i >= 0; i--) {
+      const item = historialPruebas[i];
+      const fila = document.createElement("tr");
+      const valores = [
+        String(i + 1),
+        item.hora,
+        item.rol,
+        item.modo,
+        `${item.pulsoMs} ms`,
+        `${Number(item.velocidadBps).toFixed(2)}`,
+        String(item.tramas),
+        String(item.errores),
+        String(item.reenvios),
+        item.mensaje
+      ];
+
+      for (let j = 0; j < valores.length; j++) {
+        const td = document.createElement("td");
+        td.textContent = valores[j];
+        fila.appendChild(td);
+      }
+
+      cuerpoHistorial.appendChild(fila);
+    }
+  }
+
+  /** Borra el historial guardado tanto de la tabla como de localStorage. */
+  function limpiarHistorialPruebas() {
+    historialPruebas = [];
+    persistirHistorialPruebas();
+    renderizarTablaHistorial();
+  }
 
   function actualizarMetricasDom() {
     metricaVelocidad.textContent = ultimaVelocidadBps.toFixed(1);
     metricaErrores.textContent = String(gestorReceptor.tramasCorruptasDescartadas);
     metricaReenvios.textContent = String(gestorEmisor.retransmisiones);
+  }
+
+  function escaparCsv(valor) {
+    const texto = String(valor === null || valor === undefined ? "" : valor);
+    if (texto.includes(",") || texto.includes('"') || texto.includes("\n")) {
+      return `"${texto.replace(/"/g, '""')}"`;
+    }
+    return texto;
   }
 
   function descargarInformeCsv() {
@@ -524,7 +649,6 @@
     const blanco = calibracionFisica.brilloBlanco !== null ? calibracionFisica.brilloBlanco.toFixed(1) : "N/A";
     const negro = calibracionFisica.brilloNegro !== null ? calibracionFisica.brilloNegro.toFixed(1) : "N/A";
     const umbral = calibracionFisica.umbral !== null ? calibracionFisica.umbral.toFixed(1) : "N/A";
-    const textoLimpio = (textoRecibido.textContent || "").replace(/"/g, '""');
 
     const filas = [
       ["Metrica", "Valor"],
@@ -540,10 +664,32 @@
       ["Brillo Negro referencia (0-255)", negro],
       ["Umbral dinamico calculado (0-255)", umbral],
       ["Ajuste rejilla (% / X / Y)", `${ajusteRejilla.tamanoPorcentaje}% / ${ajusteRejilla.posicionX}% / ${ajusteRejilla.posicionY}%`],
-      ["Mensaje decodificado", `"${textoLimpio}"`]
+      ["Mensaje decodificado", textoRecibido.textContent || ""],
+      [],
+      ["=== HISTORIAL DE PRUEBAS GUARDADAS ==="],
+      ["#", "Hora", "Rol", "Modo", "Pulso (ms)", "Bits/s", "Tramas", "Errores", "Reenvios", "Mensaje", "Ref Blanco", "Ref Negro", "Umbral"]
     ];
 
-    const contenido = "\uFEFF" + filas.map((f) => f.join(",")).join("\r\n");
+    for (let i = 0; i < historialPruebas.length; i++) {
+      const p = historialPruebas[i];
+      filas.push([
+        i + 1,
+        p.hora,
+        p.rol,
+        p.modo,
+        p.pulsoMs,
+        Number(p.velocidadBps).toFixed(2),
+        p.tramas,
+        p.errores,
+        p.reenvios,
+        p.mensaje,
+        p.brilloBlanco,
+        p.brilloNegro,
+        p.umbral
+      ]);
+    }
+
+    const contenido = "\uFEFF" + filas.map((f) => f.map(escaparCsv).join(",")).join("\r\n");
     const blob = new Blob([contenido], { type: "text/csv;charset=utf-8;" });
     const url = URL.createObjectURL(blob);
 
@@ -698,6 +844,8 @@
     iniciarCamara(false);
   });
   botonCsv.addEventListener("click", descargarInformeCsv);
+  botonCsvHistorial.addEventListener("click", descargarInformeCsv);
+  botonLimpiarHistorial.addEventListener("click", limpiarHistorialPruebas);
 
   // Arranque inicial limpio
   gestorEmisor.establecerTiempoPulso(Number(deslizadorPulso.value));
@@ -709,6 +857,7 @@
   inicializarMatriz();
   actualizarTamanoMatriz();
   sincronizarVisibilidadMonitorAck();
+  cargarHistorialPruebas();
   actualizarEstadoReceptor(
     "reposo",
     checkboxSimplex.checked ? "Esperando Preámbulo (Simplex)..." : "Esperando Preámbulo (Con ACK)..."

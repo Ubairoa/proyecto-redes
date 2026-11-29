@@ -195,6 +195,7 @@
       this.onCambiarEstado = callbacks.onCambiarEstado || function () {};
       this.onActualizarTelemetria = callbacks.onActualizarTelemetria || function () {};
       this.onActualizarBrilloAck = callbacks.onActualizarBrilloAck || function () {};
+      this.onPruebaCompletada = callbacks.onPruebaCompletada || function () {};
       this.onFinalizar = callbacks.onFinalizar || function () {};
 
       this.tiempoPulsoMs = PULSO_DEFECTO_MS;
@@ -225,10 +226,13 @@
       this.brilloBaseContinuo = null;
       this.brilloBaseAck = null;
 
-      // Métricas
+      // Métricas acumuladas y contadores específicos de la prueba actual (para la tabla)
       this.tiempoInicioMs = 0;
+      this.textoActual = "";
       this.tramasEnviadas = 0;
       this.retransmisiones = 0;
+      this.tramasEnviadasPrueba = 0;
+      this.retransmisionesPrueba = 0;
       this.velocidadUtilBps = 0;
     }
 
@@ -352,11 +356,14 @@
       const ejecucion = this.idEjecucion;
 
       const paquete = prepararTramasDesdeTexto(texto);
+      this.textoActual = texto;
       this.tramasPendientes = paquete.tramas;
       this.totalTramasDatos = paquete.tramasDatos;
       this.totalBitsUtiles = paquete.totalBitsUtiles;
       this.indiceActual = 0;
       this.intentosTramaActual = 0;
+      this.tramasEnviadasPrueba = 0;
+      this.retransmisionesPrueba = 0;
       this.tiempoInicioMs = performance.now();
       this.transmitiendo = true;
 
@@ -403,6 +410,7 @@
           }
         } else {
           this.tramasEnviadas++;
+          this.tramasEnviadasPrueba++;
           this.estado = ESTADOS_EMISOR.DATOS;
           this.onPintarMatriz(trama.matriz16);
           this.onCambiarEstado(
@@ -448,10 +456,12 @@
       const trama = this.tramasPendientes[this.indiceActual];
       if (!trama.esFin) {
         this.tramasEnviadas++;
+        this.tramasEnviadasPrueba++;
       }
 
       if (esRetransmision) {
         this.retransmisiones++;
+        this.retransmisionesPrueba++;
         this.intentosTramaActual++;
       } else {
         this.intentosTramaActual = 1;
@@ -577,14 +587,26 @@
       }, espera);
     }
 
-    /** Calcula la velocidad útil real y llama a reiniciarEstadoEmisor() para dejar todo listo. */
+    /** Calcula la velocidad útil real, guarda la prueba en el historial y reinicia el Emisor. */
     completarTransmision() {
       const segundos = Math.max(0.001, (performance.now() - this.tiempoInicioMs) / 1000);
       this.velocidadUtilBps = this.totalBitsUtiles / segundos;
 
+      const resumenPrueba = {
+        rol: "Emisor",
+        modo: this.modoSimplex ? "Simplex" : "Con ACK",
+        pulsoMs: this.tiempoPulsoMs,
+        velocidadBps: Number(this.velocidadUtilBps.toFixed(2)),
+        tramas: this.tramasEnviadasPrueba,
+        errores: 0,
+        reenvios: this.retransmisionesPrueba,
+        mensaje: this.textoActual
+      };
+
       this.estado = ESTADOS_EMISOR.COMPLETADO;
       this.onCambiarEstado(this.estado, "COMPLETADO");
       this.onActualizarTelemetria();
+      this.onPruebaCompletada(resumenPrueba);
 
       // Limpieza total de banderas y temporizadores conservando "COMPLETADO" en pantalla
       this.reiniciarEstadoEmisor(true);
@@ -606,6 +628,7 @@
       this.onCambiarEstado = callbacks.onCambiarEstado || function () {};
       this.onEnviarAck = callbacks.onEnviarAck || function () {};
       this.onActualizarTelemetria = callbacks.onActualizarTelemetria || function () {};
+      this.onPruebaCompletada = callbacks.onPruebaCompletada || function () {};
 
       this.modoSimplex = true;
       this.tiempoPulsoReferenciaMs = PULSO_DEFECTO_MS;
@@ -615,6 +638,7 @@
       this.textoAcumulado = "";
       this.ultimoRelojAceptado = null;
       this.numeroTramaRecibida = 0;
+      this.erroresPruebaActual = 0;
       this.tiempoInicioRecepcionMs = 0;
 
       this.ultimaFirma = "";
@@ -672,6 +696,7 @@
           ahoraMs - this.tiempoUltimoErrorMs >= this.tiempoPulsoReferenciaMs
         ) {
           this.tramasCorruptasDescartadas++;
+          this.erroresPruebaActual++;
           this.tiempoUltimoErrorMs = ahoraMs;
           this.onCambiarEstado("error", "Error de paridad (descartada)");
           this.onActualizarTelemetria();
@@ -688,6 +713,7 @@
           this.textoAcumulado = "";
           this.ultimoRelojAceptado = null;
           this.numeroTramaRecibida = 0;
+          this.erroresPruebaActual = 0;
           this.tiempoInicioRecepcionMs = ahoraMs;
           this.tiempoUltimoAckMs = 0;
           this.onActualizarMensaje("");
@@ -703,17 +729,29 @@
         return;
       }
 
-      // 4. Patrón FIN ("10101010"): enviamos ACK de cierre (en ARQ) y volvemos a REPOSO
+      // 4. Patrón FIN ("10101010"): enviamos ACK de cierre (en ARQ), registramos la prueba y volvemos a REPOSO
       if (bitsDatos === PATRON_FIN) {
         this.emitirAckSiProcede(ahoraMs);
         const segundos = Math.max(0.001, (ahoraMs - this.tiempoInicioRecepcionMs) / 1000);
         this.velocidadRecepcionBps =
           (this.textoAcumulado.length * CapaFisica.BITS_POR_CARACTER) / segundos;
 
+        const resumenPrueba = {
+          rol: "Receptor",
+          modo: this.modoSimplex ? "Simplex" : "Con ACK",
+          pulsoMs: this.tiempoPulsoReferenciaMs,
+          velocidadBps: Number(this.velocidadRecepcionBps.toFixed(2)),
+          tramas: this.numeroTramaRecibida,
+          errores: this.erroresPruebaActual,
+          reenvios: 0,
+          mensaje: this.textoAcumulado
+        };
+
         this.estado = ESTADOS_RECEPTOR.REPOSO;
         this.ultimoRelojAceptado = null;
         this.onCambiarEstado("completado", "FIN recibido -> Esperando Preámbulo...");
         this.onActualizarTelemetria();
+        this.onPruebaCompletada(resumenPrueba);
         return;
       }
 
@@ -731,6 +769,7 @@
         if (caracter === null) {
           if (ahoraMs - this.tiempoUltimoErrorMs >= this.tiempoPulsoReferenciaMs) {
             this.tramasCorruptasDescartadas++;
+            this.erroresPruebaActual++;
             this.tiempoUltimoErrorMs = ahoraMs;
             this.onActualizarTelemetria();
           }
