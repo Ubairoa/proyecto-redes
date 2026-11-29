@@ -1,0 +1,653 @@
+/* ============================================================================
+   ARCHIVO: style.css
+   PROPÓSITO:
+   Define la apariencia visual de la aplicación Li-Fi en tema oscuro de alto
+   contraste. En comunicación óptica pantalla -> webcam, un fondo oscuro
+   reduce los reflejos parásitos en el aula y maximiza la relación señal/ruido
+   (SNR) entre las celdas Blancas (#FFFFFF) y Negras (#000000) de la matriz 4x4.
+   ============================================================================ */
+
+/* Variables de color y espaciado para mantener un diseño coherente y limpio */
+:root {
+  --fondo-principal: #0a0c10;
+  --fondo-panel: #12161f;
+  --fondo-tarjeta: #181d28;
+  --borde-sutil: #262d3d;
+  --borde-celda-matriz: #2b303b;
+  --texto-principal: #eef2f7;
+  --texto-secundario: #9aa5b8;
+  --color-primario: #3b82f6;
+  --color-primario-hover: #2563eb;
+  --color-exito: #22c55e;
+  --color-peligro: #ef4444;
+  --color-aviso: #f59e0b;
+  --color-cian: #38bdf8;
+  --radio-panel: 12px;
+  --radio-control: 8px;
+}
+
+/* Reinicio básico de márgenes y modelo de cajas */
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+body {
+  font-family: "Segoe UI", system-ui, -apple-system, Roboto, sans-serif;
+  background-color: var(--fondo-principal);
+  color: var(--texto-principal);
+  line-height: 1.45;
+  min-height: 100vh;
+  padding: 16px 20px 24px;
+}
+
+/* Clase auxiliar para ocultar elementos dinámicamente */
+.oculto {
+  display: none !important;
+}
+
+/* ============================================================================
+   OVERLAY DE CONFIRMACIÓN VISUAL (ACK)
+   Cuadrado grande blanco brillante (#FFFFFF) mostrado durante 400 ms por el
+   Receptor para que la cámara del Emisor detecte un salto brusco de brillo.
+   ============================================================================ */
+.overlay-ack {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  background-color: rgba(0, 0, 0, 0.55);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none; /* No bloquea clics del usuario */
+}
+
+.cuadrado-ack {
+  width: min(72vw, 72vh);
+  height: min(72vw, 72vh);
+  background-color: #ffffff;
+  border: 6px solid #ffffff;
+  box-shadow: 0 0 80px rgba(255, 255, 255, 0.95);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* Texto muy suave en el borde inferior para no reducir la luminosidad central */
+.texto-ack {
+  color: #e5e7eb;
+  font-size: 1.5rem;
+  font-weight: 700;
+  letter-spacing: 0.25em;
+  user-select: none;
+}
+
+/* ============================================================================
+   CABECERA PRINCIPAL
+   ============================================================================ */
+.cabecera {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 16px;
+  padding: 14px 18px;
+  background-color: var(--fondo-panel);
+  border: 1px solid var(--borde-sutil);
+  border-radius: var(--radio-panel);
+}
+
+.cabecera-titulo h1 {
+  font-size: 1.3rem;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+
+.subtitulo {
+  font-size: 0.88rem;
+  color: var(--texto-secundario);
+  margin-top: 2px;
+}
+
+/* Interruptor visual para "Modo sin ACK (Simplex)" */
+.interruptor-simplex {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  cursor: pointer;
+  background-color: var(--fondo-tarjeta);
+  border: 1px solid var(--borde-sutil);
+  padding: 8px 14px;
+  border-radius: 999px;
+  user-select: none;
+}
+
+.interruptor-simplex input {
+  position: absolute;
+  opacity: 0;
+  width: 0;
+  height: 0;
+}
+
+.interruptor-deslizador {
+  position: relative;
+  width: 42px;
+  height: 22px;
+  background-color: #334155;
+  border-radius: 999px;
+  transition: background-color 0.2s ease;
+}
+
+.interruptor-deslizador::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 16px;
+  height: 16px;
+  background-color: #ffffff;
+  border-radius: 50%;
+  transition: transform 0.2s ease;
+}
+
+.interruptor-simplex input:checked + .interruptor-deslizador {
+  background-color: var(--color-aviso);
+}
+
+.interruptor-simplex input:checked + .interruptor-deslizador::after {
+  transform: translateX(20px);
+}
+
+.interruptor-etiqueta {
+  font-size: 0.88rem;
+  font-weight: 600;
+}
+
+/* ============================================================================
+   DISPOSICIÓN PRINCIPAL EN DOS COLUMNAS (EMISOR IZQUIERDA / RECEPTOR DERECHA)
+   ============================================================================ */
+.disposicion-principal {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 16px;
+  margin-bottom: 16px;
+}
+
+.panel {
+  background-color: var(--fondo-panel);
+  border: 1px solid var(--borde-sutil);
+  border-radius: var(--radio-panel);
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.panel-cabecera {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  border-bottom: 1px solid var(--borde-sutil);
+  padding-bottom: 10px;
+}
+
+.panel-cabecera h2 {
+  font-size: 1.05rem;
+  font-weight: 600;
+}
+
+/* Insignias de estado de protocolo (REPOSO, ENVIANDO, ESPERANDO ACK, etc.) */
+.badge-estado {
+  font-size: 0.78rem;
+  font-weight: 700;
+  padding: 5px 10px;
+  border-radius: 999px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.estado-reposo {
+  background-color: #1e293b;
+  color: #cbd5e1;
+  border: 1px solid #334155;
+}
+
+.estado-activo {
+  background-color: rgba(59, 130, 246, 0.2);
+  color: #93c5fd;
+  border: 1px solid #3b82f6;
+}
+
+.estado-espera-ack {
+  background-color: rgba(56, 189, 248, 0.2);
+  color: #7dd3fc;
+  border: 1px solid #38bdf8;
+}
+
+.estado-retransmitiendo {
+  background-color: rgba(245, 158, 11, 0.2);
+  color: #fcd34d;
+  border: 1px solid #f59e0b;
+}
+
+.estado-completado {
+  background-color: rgba(34, 197, 94, 0.2);
+  color: #86efac;
+  border: 1px solid #22c55e;
+}
+
+/* ============================================================================
+   MATRIZ ÓPTICA 4x4 DEL EMISOR
+   Grande, perfectamente cuadrada y rodeada de fondo oscuro para facilitar
+   el encuadre desde la webcam del otro portátil.
+   ============================================================================ */
+.contenedor-matriz-optica {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  background-color: #050608;
+  border: 1px solid var(--borde-sutil);
+  border-radius: var(--radio-control);
+  padding: 18px;
+}
+
+.matriz-4x4 {
+  width: min(100%, 380px);
+  aspect-ratio: 1 / 1;
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  grid-template-rows: repeat(4, 1fr);
+  background-color: var(--borde-celda-matriz);
+  gap: 2px; /* Bordes grises oscuros finos para separar visualmente cada celda */
+  border: 2px solid var(--borde-celda-matriz);
+}
+
+.celda-matriz {
+  width: 100%;
+  height: 100%;
+  /* Sin transición CSS: en Capa Física queremos flancos digitales limpios e instantáneos */
+  transition: none;
+}
+
+.celda-bit-0 {
+  background-color: #000000;
+}
+
+.celda-bit-1 {
+  background-color: #ffffff;
+}
+
+/* Leyenda descriptiva debajo de la matriz */
+.leyenda-matriz {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px 14px;
+  font-size: 0.78rem;
+  color: var(--texto-secundario);
+}
+
+.etiqueta-leyenda {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.punto-leyenda {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+  border: 1px solid #64748b;
+}
+
+.punto-leyenda.blanco { background-color: #ffffff; }
+.punto-leyenda.negro { background-color: #000000; }
+.punto-leyenda.secuencia { background-color: var(--color-cian); }
+.punto-leyenda.paridad { background-color: var(--color-aviso); }
+.punto-leyenda.datos { background-color: #64748b; }
+
+/* ============================================================================
+   BARRA DE PROGRESO Y CONTROLES DEL EMISOR
+   ============================================================================ */
+.bloque-progreso {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.progreso-cabecera {
+  display: flex;
+  justify-content: space-between;
+  font-size: 0.84rem;
+  color: var(--texto-secundario);
+}
+
+.barra-progreso-fondo {
+  width: 100%;
+  height: 10px;
+  background-color: #1f2634;
+  border-radius: 999px;
+  overflow: hidden;
+}
+
+.barra-progreso-relleno {
+  height: 100%;
+  background: linear-gradient(90deg, var(--color-primario), var(--color-cian));
+  transition: width 0.2s ease;
+}
+
+.bloque-formulario {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.bloque-formulario label {
+  font-size: 0.86rem;
+  color: var(--texto-secundario);
+}
+
+.fila-entrada-botones {
+  display: flex;
+  gap: 8px;
+}
+
+input[type="text"],
+textarea {
+  width: 100%;
+  background-color: #0b0e14;
+  color: var(--texto-principal);
+  border: 1px solid var(--borde-sutil);
+  border-radius: var(--radio-control);
+  padding: 10px 12px;
+  font-size: 0.94rem;
+  font-family: inherit;
+}
+
+input[type="text"]:focus,
+textarea:focus {
+  outline: 2px solid var(--color-primario);
+  border-color: transparent;
+}
+
+/* Botones de acción */
+.boton {
+  border: none;
+  border-radius: var(--radio-control);
+  padding: 9px 15px;
+  font-size: 0.88rem;
+  font-weight: 600;
+  cursor: pointer;
+  color: #ffffff;
+  white-space: nowrap;
+  transition: background-color 0.15s ease, opacity 0.15s ease;
+}
+
+.boton:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.boton-primario { background-color: var(--color-primario); }
+.boton-primario:hover:not(:disabled) { background-color: var(--color-primario-hover); }
+
+.boton-peligro { background-color: var(--color-peligro); }
+.boton-peligro:hover:not(:disabled) { background-color: #dc2626; }
+
+.boton-secundario {
+  background-color: #263042;
+  color: var(--texto-principal);
+  border: 1px solid #374359;
+}
+.boton-secundario:hover:not(:disabled) { background-color: #334155; }
+
+.boton-exito { background-color: #16a34a; }
+.boton-exito:hover:not(:disabled) { background-color: #15803d; }
+
+.boton-enlace {
+  background: none;
+  border: none;
+  color: var(--color-cian);
+  font-size: 0.8rem;
+  cursor: pointer;
+  text-decoration: underline;
+}
+
+/* Deslizadores de pulso y timeout */
+.rejilla-controles-emisor {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+
+.control-deslizador {
+  background-color: var(--fondo-tarjeta);
+  border: 1px solid var(--borde-sutil);
+  border-radius: var(--radio-control);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.control-cabecera {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 0.84rem;
+}
+
+.control-cabecera strong {
+  color: var(--color-cian);
+}
+
+.control-deslizador input[type="range"] {
+  width: 100%;
+  accent-color: var(--color-primario);
+  cursor: pointer;
+}
+
+.ayuda-control {
+  font-size: 0.74rem;
+  color: var(--texto-secundario);
+}
+
+/* ============================================================================
+   PANEL RECEPTOR: WEBCAM, CANVAS DE ALINEACIÓN, MENSAJE Y LOG
+   ============================================================================ */
+.barra-herramientas-camara {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+
+.control-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.84rem;
+  color: var(--texto-secundario);
+}
+
+.control-inline input[type="range"] {
+  width: 100px;
+  accent-color: var(--color-cian);
+}
+
+.control-inline strong {
+  color: var(--texto-principal);
+  min-width: 34px;
+}
+
+.control-checkbox {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.84rem;
+  color: var(--texto-secundario);
+  cursor: pointer;
+}
+
+.contenedor-visor-camara {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  background-color: #050608;
+  border: 1px solid var(--borde-sutil);
+  border-radius: var(--radio-control);
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+#canvas-receptor {
+  width: 100%;
+  height: 100%;
+  display: block;
+  object-fit: contain;
+}
+
+.aviso-camara-apagada {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 20px;
+  gap: 8px;
+  background-color: rgba(5, 6, 8, 0.85);
+  color: var(--texto-secundario);
+  font-size: 0.9rem;
+}
+
+.aviso-secundario {
+  font-size: 0.82rem;
+}
+
+.texto-verde { color: var(--color-exito); font-weight: 700; }
+.texto-rojo { color: var(--color-peligro); font-weight: 700; }
+
+/* Mensaje recibido y Log de eventos */
+.cabecera-subbloque {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 6px;
+}
+
+.cabecera-subbloque label,
+.cabecera-subbloque h3 {
+  font-size: 0.86rem;
+  font-weight: 600;
+  color: var(--texto-secundario);
+}
+
+#salida-mensaje-recibido {
+  resize: vertical;
+  font-family: "Consolas", "Courier New", monospace;
+  font-size: 0.96rem;
+  color: #86efac;
+}
+
+.contenedor-log {
+  height: 155px;
+  overflow-y: auto;
+  background-color: #080a0f;
+  border: 1px solid var(--borde-sutil);
+  border-radius: var(--radio-control);
+  padding: 8px 10px;
+  font-family: "Consolas", "Courier New", monospace;
+  font-size: 0.78rem;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.linea-log {
+  display: flex;
+  gap: 6px;
+  word-break: break-word;
+}
+
+.log-hora {
+  color: #64748b;
+  flex-shrink: 0;
+}
+
+.log-origen {
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+.log-info .log-origen { color: var(--color-cian); }
+.log-exito .log-origen { color: var(--color-exito); }
+.log-aviso .log-origen { color: var(--color-aviso); }
+.log-error .log-origen { color: var(--color-peligro); }
+
+/* ============================================================================
+   PANEL DE TELEMETRÍA INFERIOR
+   ============================================================================ */
+.acciones-telemetria {
+  display: flex;
+  gap: 8px;
+}
+
+.rejilla-metricas {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 10px;
+}
+
+.tarjeta-metrica {
+  background-color: var(--fondo-tarjeta);
+  border: 1px solid var(--borde-sutil);
+  border-radius: var(--radio-control);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.metrica-etiqueta {
+  font-size: 0.76rem;
+  color: var(--texto-secundario);
+}
+
+.metrica-valor {
+  font-size: 1.15rem;
+  font-weight: 700;
+  font-family: "Consolas", "Courier New", monospace;
+}
+
+.valor-verde { color: var(--color-exito); }
+.valor-rojo { color: var(--color-peligro); }
+.valor-amarillo { color: var(--color-aviso); }
+.valor-cian { color: var(--color-cian); }
+
+/* ============================================================================
+   DISEÑO ADAPTABLE PARA PANTALLAS MÁS ESTRECHAS
+   ============================================================================ */
+@media (max-width: 1020px) {
+  .disposicion-principal {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 600px) {
+  .rejilla-controles-emisor {
+    grid-template-columns: 1fr;
+  }
+
+  .fila-entrada-botones {
+    flex-direction: column;
+  }
+}
