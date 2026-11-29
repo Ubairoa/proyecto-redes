@@ -35,10 +35,10 @@
   const PULSOS_PREAMBULO = 2;
   const PULSOS_FIN = 2;
   const PULSO_DEFECTO_MS = 500;
-  const DURACION_ACK_MS = 350;          // Destello blanco brillante del Receptor
-  const TIEMPO_GUARDA_POST_ACK_MS = 420;// Guarda tras recibir ACK para que termine el destello
+  const DURACION_ACK_MS = 400;          // Flash blanco a pantalla completa ACK del Receptor (400 ms)
+  const TIEMPO_GUARDA_POST_ACK_MS = 460;// Guarda tras recibir ACK para que termine el flash de 400 ms
   const TIMEOUT_ACK_MS = 1500;          // Espera máxima antes de retransmitir en ARQ
-  const UMBRAL_SALTO_BRILLO_ACK = 35;   // Subida de brillo (0-255) necesaria para detectar ACK
+  const SENSIBILIDAD_ACK_DEFECTO = 12;  // Salto de brillo por defecto (umbral = brilloBase + 12)
   const FOTOGRAMAS_ESTABILIDAD = 2;     // 2 fotogramas iguales seguidos evitan rolling shutter
   const MARGEN_REENVIO_ACK_MS = 150;
   const MAX_RETRANSMISIONES = 12;
@@ -199,6 +199,7 @@
 
       this.tiempoPulsoMs = PULSO_DEFECTO_MS;
       this.timeoutAckMs = TIMEOUT_ACK_MS;
+      this.sensibilidadAck = SENSIBILIDAD_ACK_DEFECTO; // Rango configurable: 5 a 50 (defecto 12)
       this.modoSimplex = true;
 
       // Banderas explícitas de control (se resetean siempre en reiniciarEstadoEmisor)
@@ -237,6 +238,11 @@
 
     establecerTimeoutAck(ms) {
       this.timeoutAckMs = ms;
+    }
+
+    /** Ajusta la sensibilidad del detector ACK (5 a 50, por defecto 12). */
+    establecerSensibilidadAck(valor) {
+      this.sensibilidadAck = Math.max(5, Math.min(50, Number(valor) || SENSIBILIDAD_ACK_DEFECTO));
     }
 
     establecerModoSimplex(activado) {
@@ -311,7 +317,7 @@
       this.onFinalizar(Boolean(mantenerEstadoVisual));
     }
 
-    /** Devuelve los valores en vivo de brillo central y umbral ACK para la barra visual. */
+    /** Devuelve los valores en vivo de brillo central y umbral ACK (brilloBase + sensibilidadAck). */
     obtenerEstadoBrilloAck() {
       const base =
         this.brilloBaseAck !== null
@@ -319,12 +325,13 @@
           : this.brilloBaseContinuo !== null
           ? this.brilloBaseContinuo
           : this.brilloActualCentral;
-      const umbralAck = Math.min(245, base + UMBRAL_SALTO_BRILLO_ACK);
+      const umbralAck = Math.min(250, base + this.sensibilidadAck);
 
       return {
         brilloActual: Math.round(this.brilloActualCentral),
         brilloBase: Math.round(base),
         umbralAck: Math.round(umbralAck),
+        sensibilidadAck: this.sensibilidadAck,
         esperandoACK: this.esperandoACK
       };
     }
@@ -457,9 +464,12 @@
         ? "FIN"
         : `Trama ${trama.numeroTrama}/${this.totalTramasDatos}`;
 
-      // Fijamos la línea base oscura del instante actual antes de esperar el destello ACK
+      // Tomamos la lectura actual en el momento de entrar a esperar ACK (si la pantalla
+      // del Emisor estaba más brillante durante el Preámbulo, el suelo se ajusta abajo al bajar).
       this.brilloBaseAck =
-        this.brilloBaseContinuo !== null ? this.brilloBaseContinuo : this.brilloActualCentral;
+        this.brilloBaseContinuo !== null
+          ? Math.min(this.brilloBaseContinuo, this.brilloActualCentral)
+          : this.brilloActualCentral;
       this.esperandoACK = true;
 
       const info = this.obtenerEstadoBrilloAck();
@@ -504,22 +514,28 @@
       this.brilloActualCentral = brilloActual;
 
       if (!this.esperandoACK) {
-        // Solo actualizamos la base libremente en REPOSO o PREAMBULO (fuera de pausas post-ACK)
+        // Adaptamos la base en REPOSO / COMPLETADO (evitamos subirla durante el Preámbulo
+        // blanco para que el reflejo de nuestra propia pantalla no dispare el umbral ACK)
         const puedeAdaptarLibre =
           this.estado === ESTADOS_EMISOR.REPOSO ||
-          this.estado === ESTADOS_EMISOR.PREAMBULO ||
           this.estado === ESTADOS_EMISOR.COMPLETADO;
 
         if (this.brilloBaseContinuo === null) {
           this.brilloBaseContinuo = brilloActual;
         } else if (puedeAdaptarLibre) {
           this.brilloBaseContinuo = 0.75 * this.brilloBaseContinuo + 0.25 * brilloActual;
-        } else if (brilloActual < this.brilloBaseContinuo + UMBRAL_SALTO_BRILLO_ACK * 0.5) {
-          this.brilloBaseContinuo = 0.8 * this.brilloBaseContinuo + 0.2 * brilloActual;
+        } else if (brilloActual < this.brilloBaseContinuo) {
+          this.brilloBaseContinuo = 0.7 * this.brilloBaseContinuo + 0.3 * brilloActual;
         }
 
         this.onActualizarBrilloAck(this.obtenerEstadoBrilloAck());
         return;
+      }
+
+      // Si el brillo baja (por ejemplo al terminar el reflejo del Preámbulo blanco),
+      // ajustamos inmediatamente el suelo oscuro para no arrastrar un umbral inflado.
+      if (this.brilloBaseAck === null || brilloActual < this.brilloBaseAck) {
+        this.brilloBaseAck = brilloActual;
       }
 
       const info = this.obtenerEstadoBrilloAck();
@@ -587,6 +603,7 @@
   class GestorReceptorStopAndWait {
     constructor(callbacks) {
       this.onActualizarMensaje = callbacks.onActualizarMensaje || function () {};
+      this.onCambiarEstado = callbacks.onCambiarEstado || function () {};
       this.onEnviarAck = callbacks.onEnviarAck || function () {};
       this.onActualizarTelemetria = callbacks.onActualizarTelemetria || function () {};
 
@@ -595,9 +612,9 @@
       this.timeoutAckReferenciaMs = TIMEOUT_ACK_MS;
 
       this.estado = ESTADOS_RECEPTOR.REPOSO;
-      this.preambuloPulso1Detectado = false;
       this.textoAcumulado = "";
       this.ultimoRelojAceptado = null;
+      this.numeroTramaRecibida = 0;
       this.tiempoInicioRecepcionMs = 0;
 
       this.ultimaFirma = "";
@@ -656,40 +673,37 @@
         ) {
           this.tramasCorruptasDescartadas++;
           this.tiempoUltimoErrorMs = ahoraMs;
+          this.onCambiarEstado("error", "Error de paridad (descartada)");
           this.onActualizarTelemetria();
         }
         return;
       }
 
-      // 3. Estado REPOSO: esperamos los 2 pulsos seguidos de PREAMBULO ("11111111")
+      // 3. Estado REPOSO: en cuanto detectamos el PREAMBULO ("11111111"), pasamos
+      //    inmediatamente a RECIBIENDO con `ultimoRelojAceptado = null` para aceptar
+      //    la Trama 1 al instante aunque el emisor se quede estático esperando el ACK.
       if (this.estado === ESTADOS_RECEPTOR.REPOSO) {
         if (bitsDatos === PATRON_PREAMBULO) {
-          if (bitsReloj === RELOJ_PAR) {
-            this.preambuloPulso1Detectado = true;
-            this.ultimoRelojAceptado = RELOJ_PAR;
-          } else if (bitsReloj === RELOJ_IMPAR && this.preambuloPulso1Detectado) {
-            this.estado = ESTADOS_RECEPTOR.RECIBIENDO;
-            this.preambuloPulso1Detectado = false;
-            this.textoAcumulado = "";
-            this.ultimoRelojAceptado = RELOJ_IMPAR;
-            this.tiempoInicioRecepcionMs = ahoraMs;
-            this.tiempoUltimoAckMs = 0;
-            this.onActualizarMensaje("");
-          }
-        } else {
-          this.preambuloPulso1Detectado = false;
+          this.estado = ESTADOS_RECEPTOR.RECIBIENDO;
+          this.textoAcumulado = "";
+          this.ultimoRelojAceptado = null;
+          this.numeroTramaRecibida = 0;
+          this.tiempoInicioRecepcionMs = ahoraMs;
+          this.tiempoUltimoAckMs = 0;
+          this.onActualizarMensaje("");
+          this.onCambiarEstado("activo", "Preámbulo OK -> Leyendo Trama 1");
         }
         return;
       }
 
       // --- ESTADO: RECIBIENDO ---
 
+      // Mientras el emisor siga mostrando los pulsos de PREAMBULO, seguimos listos para Trama 1
       if (bitsDatos === PATRON_PREAMBULO) {
-        this.ultimoRelojAceptado = bitsReloj;
         return;
       }
 
-      // 4. Patrón FIN ("10101010"): cerramos el mensaje y detenemos escucha
+      // 4. Patrón FIN ("10101010"): enviamos ACK de cierre (en ARQ) y volvemos a REPOSO
       if (bitsDatos === PATRON_FIN) {
         this.emitirAckSiProcede(ahoraMs);
         const segundos = Math.max(0.001, (ahoraMs - this.tiempoInicioRecepcionMs) / 1000);
@@ -697,19 +711,22 @@
           (this.textoAcumulado.length * CapaFisica.BITS_POR_CARACTER) / segundos;
 
         this.estado = ESTADOS_RECEPTOR.REPOSO;
-        this.preambuloPulso1Detectado = false;
+        this.ultimoRelojAceptado = null;
+        this.onCambiarEstado("completado", "FIN recibido -> Esperando Preámbulo...");
         this.onActualizarTelemetria();
         return;
       }
 
       if (bitsDatos === PATRON_REPOSO) {
         this.estado = ESTADOS_RECEPTOR.REPOSO;
-        this.preambuloPulso1Detectado = false;
+        this.ultimoRelojAceptado = null;
+        this.onCambiarEstado("reposo", "Esperando Preámbulo...");
         return;
       }
 
-      // 5. Trama NUEVA (cambió el reloj diferencial)
-      if (bitsReloj !== this.ultimoRelojAceptado) {
+      // 5. Trama NUEVA: primera trama tras preámbulo (`ultimoRelojAceptado === null`)
+      //    o cualquier trama siguiente con cambio de reloj diferencial ("01" <-> "10")
+      if (this.ultimoRelojAceptado === null || bitsReloj !== this.ultimoRelojAceptado) {
         const caracter = CapaFisica.decodificarByteACaracter(bitsDatos);
         if (caracter === null) {
           if (ahoraMs - this.tiempoUltimoErrorMs >= this.tiempoPulsoReferenciaMs) {
@@ -722,6 +739,7 @@
 
         this.ultimoRelojAceptado = bitsReloj;
         this.textoAcumulado += caracter;
+        this.numeroTramaRecibida++;
         this.tramasRecibidasOk++;
 
         const segundos = Math.max(0.001, (ahoraMs - this.tiempoInicioRecepcionMs) / 1000);
@@ -729,18 +747,26 @@
           (this.textoAcumulado.length * CapaFisica.BITS_POR_CARACTER) / segundos;
 
         this.onActualizarMensaje(this.textoAcumulado);
-        this.emitirAckSiProcede(ahoraMs);
+
+        if (this.modoSimplex) {
+          this.onCambiarEstado("activo", `Trama ${this.numeroTramaRecibida} recibida ('${caracter}')`);
+        } else {
+          this.onCambiarEstado("ack", `Trama ${this.numeroTramaRecibida} recibida -> Enviando ACK`);
+          this.emitirAckSiProcede(ahoraMs);
+        }
+
         this.onActualizarTelemetria();
         return;
       }
 
-      // 6. Trama DUPLICADA (mismo reloj -> posible ACK perdido)
+      // 6. Trama DUPLICADA (mismo reloj -> posible ACK perdido en el aire, reenviamos ACK)
       const cooldown = this.timeoutAckReferenciaMs + MARGEN_REENVIO_ACK_MS;
       if (
         !this.modoSimplex &&
         this.tiempoUltimoAckMs > 0 &&
         ahoraMs - this.tiempoUltimoAckMs >= cooldown
       ) {
+        this.onCambiarEstado("ack", `Trama ${this.numeroTramaRecibida} repetida -> Reenviando ACK`);
         this.emitirAckSiProcede(ahoraMs);
       }
     }
@@ -763,7 +789,7 @@
     PULSO_DEFECTO_MS: PULSO_DEFECTO_MS,
     DURACION_ACK_MS: DURACION_ACK_MS,
     TIMEOUT_ACK_MS: TIMEOUT_ACK_MS,
-    UMBRAL_SALTO_BRILLO_ACK: UMBRAL_SALTO_BRILLO_ACK,
+    SENSIBILIDAD_ACK_DEFECTO: SENSIBILIDAD_ACK_DEFECTO,
     ESTADOS_EMISOR: ESTADOS_EMISOR,
     ESTADOS_RECEPTOR: ESTADOS_RECEPTOR,
 

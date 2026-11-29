@@ -62,41 +62,56 @@ body {
 }
 
 /* ============================================================================
-   DESTELLO VISUAL ACK (350 ms) EN CSS PURO — SIN NODOS EXTRA EN HTML
+   FLASH BLANCO ACK A PANTALLA COMPLETA (400 ms) CON "ACK" EN CSS PURO
    ============================================================================ */
-body.ack-activo::before {
-  content: "";
+body.ack-activo::after {
+  content: "ACK";
   position: fixed;
   inset: 0;
-  z-index: 9998;
-  background-color: #000000;
-  pointer-events: none;
-}
-
-body.ack-activo::after {
-  content: "";
-  position: fixed;
-  top: 50%;
-  left: 50%;
-  width: min(78vw, 78vh);
-  height: min(78vw, 78vh);
-  transform: translate(-50%, -50%);
+  width: 100vw;
+  height: 100vh;
   z-index: 9999;
   background-color: #ffffff;
+  color: rgba(0, 0, 0, 0.14);
+  font-family: var(--fuente-mono);
+  font-size: clamp(4rem, 16vw, 11rem);
+  font-weight: 800;
+  letter-spacing: 0.2em;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   pointer-events: none;
 }
 
 /* ============================================================================
-   SELECTOR DE ROL SUPERIOR (EMISOR / RECEPTOR / AMBOS)
+   SELECTOR DE ROL SUPERIOR (EMISOR / RECEPTOR / AMBOS) + MODO SIMPLEX/ACK
    ============================================================================ */
 #selector-rol {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
+  justify-content: center;
   gap: 4px;
-  padding: 3px;
+  padding: 3px 6px 3px 3px;
   background-color: var(--superficie-panel);
   border: 1px solid var(--borde-capilar);
   border-radius: 999px;
+}
+
+#selector-rol label[for="modo-simplex"] {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 30px;
+  margin-left: 6px;
+  padding: 0 12px;
+  border-left: 1px solid var(--borde-capilar);
+  font-family: var(--fuente-mono);
+  font-size: 0.74rem;
+  color: var(--texto-primario);
+  cursor: pointer;
+  user-select: none;
+  white-space: nowrap;
 }
 
 #selector-rol button {
@@ -286,10 +301,10 @@ h2 {
   grid-area: monitor;
   display: grid;
   grid-template-columns: 76px 1fr;
-  grid-template-rows: auto auto;
+  grid-template-rows: auto auto auto;
   align-items: center;
-  gap: 4px 10px;
-  padding: 6px 10px;
+  gap: 5px 10px;
+  padding: 8px 10px;
   background-color: var(--superficie-control);
   border: 1px solid var(--borde-capilar);
   border-radius: var(--radio-control);
@@ -308,6 +323,40 @@ h2 {
   background-color: #000000;
   border: 1px solid var(--borde-capilar);
   border-radius: 6px;
+}
+
+#monitor-ack label[for="deslizador-sensibilidad-ack"] {
+  grid-column: 1 / 3;
+  grid-row: 3;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-top: 4px;
+  border-top: 1px solid var(--borde-capilar);
+  font-size: 0.7rem;
+  color: var(--texto-secundario);
+}
+
+#monitor-ack label[for="deslizador-sensibilidad-ack"] span {
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+#monitor-ack label[for="deslizador-sensibilidad-ack"] input[type="range"] {
+  flex: 1;
+  width: auto;
+}
+
+#valor-sensibilidad-ack {
+  font-family: var(--fuente-mono);
+  font-size: 0.74rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--acento-envio);
+  min-width: 30px;
+  text-align: right;
 }
 
 #texto-brillo-ack {
@@ -359,9 +408,9 @@ body[data-rol="emisor"] #monitor-ack {
   position: fixed;
   right: 16px;
   bottom: 72px;
-  width: 260px;
+  width: 280px;
   z-index: 50;
-  background-color: rgba(7, 7, 9, 0.92);
+  background-color: rgba(7, 7, 9, 0.94);
   border-color: var(--borde-fuerte);
 }
 
@@ -571,9 +620,10 @@ input[type="range"]::-moz-range-thumb {
    ============================================================================ */
 #receptor {
   grid-template-columns: 1fr auto auto;
-  grid-template-rows: auto 1fr auto auto auto;
+  grid-template-rows: auto auto 1fr auto auto auto;
   grid-template-areas:
     "titulo    espejo    csv"
+    "estado-rx estado-rx estado-rx"
     "visor     visor     visor"
     "rejilla   rejilla   rejilla"
     "recibido  recibido  recibido"
@@ -582,6 +632,63 @@ input[type="range"]::-moz-range-thumb {
 
 #receptor h2 {
   grid-area: titulo;
+}
+
+/* Línea corta de diagnóstico en tiempo real del Receptor */
+#estado-receptor {
+  grid-area: estado-rx;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 11px;
+  border-radius: var(--radio-control);
+  border: 1px solid var(--borde-capilar);
+  background-color: var(--superficie-control);
+  font-family: var(--fuente-mono);
+  font-size: 0.74rem;
+  font-weight: 600;
+  color: var(--texto-secundario);
+}
+
+#estado-receptor::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background-color: var(--texto-apagado);
+  flex-shrink: 0;
+}
+
+#estado-receptor[data-estado="activo"] {
+  border-color: rgba(56, 189, 248, 0.45);
+  color: var(--acento-envio);
+}
+#estado-receptor[data-estado="activo"]::before {
+  background-color: var(--acento-envio);
+}
+
+#estado-receptor[data-estado="ack"] {
+  border-color: rgba(48, 209, 88, 0.5);
+  color: var(--acento-ok);
+}
+#estado-receptor[data-estado="ack"]::before {
+  background-color: var(--acento-ok);
+}
+
+#estado-receptor[data-estado="completado"] {
+  border-color: rgba(48, 209, 88, 0.45);
+  color: var(--acento-ok);
+}
+#estado-receptor[data-estado="completado"]::before {
+  background-color: var(--acento-ok);
+}
+
+#estado-receptor[data-estado="error"] {
+  border-color: rgba(255, 69, 58, 0.5);
+  color: var(--acento-error);
+}
+#estado-receptor[data-estado="error"]::before {
+  background-color: var(--acento-error);
 }
 
 #boton-espejo,
@@ -763,11 +870,12 @@ button:focus-visible {
   #receptor {
     grid-template-columns: 1fr auto;
     grid-template-areas:
-      "titulo   csv"
-      "espejo   espejo"
-      "visor    visor"
-      "rejilla  rejilla"
-      "recibido recibido"
-      "metricas metricas";
+      "titulo    csv"
+      "espejo    espejo"
+      "estado-rx estado-rx"
+      "visor     visor"
+      "rejilla   rejilla"
+      "recibido  recibido"
+      "metricas  metricas";
   }
 }

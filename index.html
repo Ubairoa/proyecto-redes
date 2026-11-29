@@ -7,25 +7,34 @@
   <link rel="stylesheet" href="style.css" />
 </head>
 <body data-rol="ambos">
-  <!-- SELECTOR DE ROL SUPERIOR: Emisor, Receptor o Ambos (Bidireccional) -->
-  <nav id="selector-rol" aria-label="Selector de rol">
+  <!-- SELECTOR DE ROL SUPERIOR + MODO SIMPLEX/ACK (siempre visible en Emisor y Receptor) -->
+  <nav id="selector-rol" aria-label="Selector de rol y protocolo">
     <button type="button" data-rol="emisor" aria-pressed="false">Modo Emisor</button>
     <button type="button" data-rol="receptor" aria-pressed="false">Modo Receptor</button>
     <button type="button" data-rol="ambos" aria-pressed="true">Modo Ambos</button>
+    <label for="modo-simplex">
+      <input type="checkbox" id="modo-simplex" checked />
+      <span>Simplex (sin ACK)</span>
+    </label>
   </nav>
 
   <main>
-    <!-- BLOQUE EMISOR: matriz óptica 4x4 (1 byte/trama) + barra compacta de controles -->
+    <!-- BLOQUE EMISOR: matriz óptica 4x4 (1 byte/trama) + mini-monitor ACK + controles -->
     <section id="emisor" aria-label="Emisor óptico">
       <h1>Emisor</h1>
       <output id="estado-emisor" data-estado="reposo">REPOSO</output>
       <div id="matriz-emisor" class="matriz-4x4" role="img" aria-label="Matriz óptica 4 por 4"></div>
 
-      <!-- Mini-monitor de cámara del Emisor (visible cuando el modo Con ACK está activo) -->
-      <aside id="monitor-ack" aria-label="Monitor de cámara y brillo ACK" hidden>
+      <!-- Mini-monitor de cámara del Emisor + Sensibilidad ACK (visible en modo Con ACK) -->
+      <aside id="monitor-ack" aria-label="Monitor de cámara y sensibilidad ACK" hidden>
         <video id="video-emisor-ack" autoplay playsinline muted></video>
-        <output id="texto-brillo-ack">Brillo: 0 / Umbral: 35</output>
-        <meter id="barra-brillo-ack" min="0" max="255" value="0" high="80" optimum="220"></meter>
+        <output id="texto-brillo-ack">Brillo: 0 / Umbral: 12</output>
+        <meter id="barra-brillo-ack" min="0" max="255" value="0" high="12" optimum="220"></meter>
+        <label for="deslizador-sensibilidad-ack">
+          <span>Sensibilidad ACK</span>
+          <input type="range" id="deslizador-sensibilidad-ack" min="5" max="50" step="1" value="12" />
+          <output id="valor-sensibilidad-ack">+12</output>
+        </label>
       </aside>
 
       <form id="controles-emisor">
@@ -43,19 +52,15 @@
           <input type="range" id="deslizador-tamano-matriz" min="0" max="100" step="1" value="100" />
           <output id="valor-tamano-matriz">85vh</output>
         </label>
-
-        <label for="modo-simplex">
-          <input type="checkbox" id="modo-simplex" checked />
-          <span>Simplex (sin ACK)</span>
-        </label>
       </form>
     </section>
 
-    <!-- BLOQUE RECEPTOR: webcam + canvas superpuesto, 3 deslizadores de rejilla, texto, 3 métricas y CSV -->
+    <!-- BLOQUE RECEPTOR: estado diagnóstico, espejo, CSV, webcam + canvas, 3 sliders, texto y métricas -->
     <section id="receptor" aria-label="Receptor óptico">
       <h2>Receptor</h2>
       <button type="button" id="boton-espejo" aria-pressed="false">Voltear cámara (Espejo)</button>
       <button type="button" id="boton-csv">Descargar CSV</button>
+      <output id="estado-receptor" data-estado="reposo">Esperando Preámbulo...</output>
 
       <figure id="visor-camara" title="Haz clic para activar la webcam">
         <video id="video-webcam" autoplay playsinline muted></video>

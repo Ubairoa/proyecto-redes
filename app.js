@@ -31,6 +31,8 @@
   const videoEmisorAck = document.getElementById("video-emisor-ack");
   const textoBrilloAck = document.getElementById("texto-brillo-ack");
   const barraBrilloAck = document.getElementById("barra-brillo-ack");
+  const deslizadorSensibilidadAck = document.getElementById("deslizador-sensibilidad-ack");
+  const valorSensibilidadAck = document.getElementById("valor-sensibilidad-ack");
   const formularioEmisor = document.getElementById("controles-emisor");
   const entradaMensaje = document.getElementById("entrada-mensaje");
   const botonEnviar = document.getElementById("boton-enviar");
@@ -43,6 +45,7 @@
   // Receptor
   const botonEspejo = document.getElementById("boton-espejo");
   const botonCsv = document.getElementById("boton-csv");
+  const estadoReceptor = document.getElementById("estado-receptor");
   const visorCamara = document.getElementById("visor-camara");
   const videoWebcam = document.getElementById("video-webcam");
   const canvasGuia = document.getElementById("canvas-receptor");
@@ -109,6 +112,7 @@
     onActualizarMensaje: function (texto) {
       textoRecibido.textContent = texto;
     },
+    onCambiarEstado: actualizarEstadoReceptor,
     onEnviarAck: mostrarDestelloAck,
     onActualizarTelemetria: function () {
       if (gestorReceptor.velocidadRecepcionBps > 0) {
@@ -241,6 +245,12 @@
     } else {
       estadoEmisor.dataset.estado = "enviando";
     }
+  }
+
+  /** Actualiza la línea de diagnóstico visible en el panel Receptor. */
+  function actualizarEstadoReceptor(tipoEstado, textoVisible) {
+    estadoReceptor.textContent = textoVisible;
+    estadoReceptor.dataset.estado = tipoEstado || "reposo";
   }
 
   function mostrarDestelloAck(duracionMs) {
@@ -622,6 +632,14 @@
   // Deslizador de tamaño de matriz (150px a 85vh)
   deslizadorTamanoMatriz.addEventListener("input", actualizarTamanoMatriz);
 
+  // Deslizador de Sensibilidad ACK (5 a 50, por defecto +12: umbral = brilloBase + valor)
+  deslizadorSensibilidadAck.addEventListener("input", function () {
+    const sensibilidad = Number(deslizadorSensibilidadAck.value);
+    valorSensibilidadAck.textContent = `+${sensibilidad}`;
+    gestorEmisor.establecerSensibilidadAck(sensibilidad);
+    actualizarMonitorBrilloAck(gestorEmisor.obtenerEstadoBrilloAck());
+  });
+
   // Interruptor Simplex / Con ACK: al activar Con ACK encendemos la cámara y el mini-monitor
   checkboxSimplex.addEventListener("change", function () {
     const esSimplex = checkboxSimplex.checked;
@@ -630,14 +648,18 @@
     sincronizarVisibilidadMonitorAck();
 
     if (!esSimplex) {
+      actualizarEstadoReceptor("reposo", "Esperando Preámbulo (Con ACK)...");
       actualizarEstadoEmisor(CapaEnlace.ESTADOS_EMISOR.PREAMBULO, "Iniciando cámara...");
       iniciarCamara(true).then(function (ok) {
         if (ok && !gestorEmisor.estaTransmitiendo()) {
           actualizarEstadoEmisor(CapaEnlace.ESTADOS_EMISOR.REPOSO, "REPOSO (Cámara ACK lista)");
         }
       });
-    } else if (!gestorEmisor.estaTransmitiendo()) {
-      actualizarEstadoEmisor(CapaEnlace.ESTADOS_EMISOR.REPOSO, "REPOSO");
+    } else {
+      actualizarEstadoReceptor("reposo", "Esperando Preámbulo (Simplex)...");
+      if (!gestorEmisor.estaTransmitiendo()) {
+        actualizarEstadoEmisor(CapaEnlace.ESTADOS_EMISOR.REPOSO, "REPOSO");
+      }
     }
   });
 
@@ -671,12 +693,17 @@
   // Arranque inicial limpio
   gestorEmisor.establecerTiempoPulso(Number(deslizadorPulso.value));
   gestorReceptor.establecerTiempoPulsoReferencia(Number(deslizadorPulso.value));
+  gestorEmisor.establecerSensibilidadAck(Number(deslizadorSensibilidadAck.value));
   gestorEmisor.establecerModoSimplex(checkboxSimplex.checked);
   gestorReceptor.establecerModoSimplex(checkboxSimplex.checked);
 
   inicializarMatriz();
   actualizarTamanoMatriz();
   sincronizarVisibilidadMonitorAck();
+  actualizarEstadoReceptor(
+    "reposo",
+    checkboxSimplex.checked ? "Esperando Preámbulo (Simplex)..." : "Esperando Preámbulo (Con ACK)..."
+  );
   actualizarMetricasDom();
   dibujarAvisoCamara("Haz clic para activar la webcam");
   iniciarCamara(false);
