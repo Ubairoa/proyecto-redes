@@ -58,13 +58,37 @@
       </form>
     </section>
 
-    <!-- BLOQUE RECEPTOR: estado diagnóstico, espejo, prueba ACK, CSV, webcam + canvas, 3 sliders, texto y métricas -->
+    <!-- BLOQUE RECEPTOR: estado diagnóstico, espejo, cambio de cámara móvil, prueba ACK, CSV, webcam + canvas, 3 sliders, texto y métricas -->
     <section id="receptor" aria-label="Receptor óptico">
       <h2>Receptor</h2>
-      <button type="button" id="boton-espejo" aria-pressed="false">Voltear cámara (Espejo)</button>
-      <button type="button" id="boton-probar-ack">Probar Flash ACK</button>
-      <button type="button" id="boton-csv">Descargar CSV</button>
+      <menu id="acciones-receptor" aria-label="Acciones del receptor">
+        <button type="button" id="boton-cambiar-camara" aria-pressed="false" hidden>
+          <svg class="icono-control" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M11 19H4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h5" />
+            <path d="M13 5h7a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-5" />
+            <circle cx="12" cy="12" r="3" />
+            <path d="m18 22-3-3 3-3" />
+            <path d="m6 2 3 3-3 3" />
+          </svg>
+          <span class="etiqueta-boton">Usar cámara trasera</span>
+        </button>
+        <button type="button" id="boton-espejo" aria-pressed="false">Voltear cámara (Espejo)</button>
+        <button type="button" id="boton-probar-ack">Probar Flash ACK</button>
+        <button type="button" id="boton-csv">Descargar CSV</button>
+      </menu>
       <output id="estado-receptor" data-estado="reposo">Esperando Preámbulo...</output>
+
+      <aside id="aviso-camara-trasera" role="status" aria-live="polite" hidden>
+        <svg class="icono-aviso" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z" />
+          <path d="M12 9v4" />
+          <path d="M12 17h.01" />
+        </svg>
+        <p>
+          <strong>Cámara trasera activa: ACK desactivado.</strong>
+          No se podrá activar el ACK porque la pantalla mira hacia ti y el otro dispositivo no podrá verlo.
+        </p>
+      </aside>
 
       <figure id="visor-camara" title="Haz clic para activar la webcam">
         <video id="video-webcam" autoplay playsinline muted></video>

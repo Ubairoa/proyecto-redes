@@ -42,8 +42,12 @@
   const deslizadorTamanoMatriz = document.getElementById("deslizador-tamano-matriz");
   const valorTamanoMatriz = document.getElementById("valor-tamano-matriz");
   const checkboxSimplex = document.getElementById("modo-simplex");
+  const etiquetaModoSimplex = document.querySelector('label[for="modo-simplex"]');
 
   // Receptor
+  const botonCambiarCamara = document.getElementById("boton-cambiar-camara");
+  const etiquetaBotonCamara = botonCambiarCamara ? botonCambiarCamara.querySelector(".etiqueta-boton") : null;
+  const avisoCamaraTrasera = document.getElementById("aviso-camara-trasera");
   const botonEspejo = document.getElementById("boton-espejo");
   const botonProbarAck = document.getElementById("boton-probar-ack");
   const botonCsv = document.getElementById("boton-csv");
@@ -83,9 +87,15 @@
   let flujoWebcam = null;
   let camaraActiva = false;
   let promesaInicioCamara = null;
+  let ultimoNombreErrorCamara = "";
   let bucleVideoEnMarcha = false;
   let espejoActivo = false;
+  let facingModeActual = "user";
+  let camaraTraseraActiva = false;
+  let tieneVariasCamaras = false;
+  let cambiandoCamara = false;
   let temporizadorAckVisual = null;
+  let temporizadorResaltadoAviso = null;
   let ultimaVelocidadBps = 0;
 
   const ajusteRejilla = {
@@ -146,7 +156,7 @@
     botonEnviar.textContent = "Enviar";
     botonEnviar.disabled = false;
     entradaMensaje.disabled = false;
-    checkboxSimplex.disabled = false;
+    checkboxSimplex.disabled = camaraTraseraActiva;
   }
 
   /**
@@ -174,11 +184,133 @@
       boton.setAttribute("aria-pressed", String(boton.dataset.rol === nuevoRol));
     }
 
+    // Si pasamos a Modo Emisor puro con la cámara trasera activa, liberamos la trasera
+    // y volvemos a modo frontal para no dejar bloqueado ACK sin botón visible para revertir.
+    if (nuevoRol === "emisor" && camaraTraseraActiva && !cambiandoCamara) {
+      detenerFlujoCamaraActual();
+      facingModeActual = "user";
+      camaraTraseraActiva = false;
+      sincronizarEstadoCamaraTrasera();
+    }
+
     // Aseguramos reproducción en el <video> visible del nuevo rol
     sincronizarVisibilidadMonitorAck();
     if (nuevoRol !== "emisor" || !checkboxSimplex.checked) {
       iniciarCamara(false);
     }
+  }
+
+  /** Detecta si el usuario está en un dispositivo móvil o táctil (para ofrecer girar cámara). */
+  function esDispositivoMovil() {
+    const uaMovil = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini|Mobile/i.test(
+      navigator.userAgent || ""
+    );
+    const punteroTactil =
+      typeof window.matchMedia === "function" &&
+      (window.matchMedia("(pointer: coarse)").matches ||
+        window.matchMedia("(hover: none)").matches);
+    const pantallaTactil = (navigator.maxTouchPoints || 0) > 0 && window.innerWidth <= 1024;
+    return uaMovil || punteroTactil || pantallaTactil;
+  }
+
+  /** Muestra u oculta el botón de cambio de cámara según el dispositivo o cámaras disponibles. */
+  function actualizarVisibilidadCambioCamara() {
+    if (!botonCambiarCamara) {
+      return;
+    }
+    const mostrar = esDispositivoMovil() || tieneVariasCamaras || camaraTraseraActiva;
+    botonCambiarCamara.hidden = !mostrar;
+  }
+
+  /** Comprueba de forma segura si el dispositivo cuenta con más de una cámara de vídeo. */
+  async function detectarMultiplesCamaras() {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) {
+      actualizarVisibilidadCambioCamara();
+      return;
+    }
+    try {
+      const dispositivos = await navigator.mediaDevices.enumerateDevices();
+      const camaras = dispositivos.filter(function (d) {
+        return d.kind === "videoinput";
+      });
+      tieneVariasCamaras = camaras.length > 1;
+    } catch (_errorDispositivos) {
+      // Mantenemos el estado actual si el navegador restringe enumerateDevices
+    }
+    actualizarVisibilidadCambioCamara();
+  }
+
+  /** Resalta brevemente el aviso de cámara trasera si el usuario intenta activar ACK. */
+  function resaltarAvisoCamaraTrasera() {
+    if (!avisoCamaraTrasera || avisoCamaraTrasera.hidden) {
+      return;
+    }
+    if (temporizadorResaltadoAviso !== null) {
+      clearTimeout(temporizadorResaltadoAviso);
+    }
+    avisoCamaraTrasera.classList.add("resaltado");
+    temporizadorResaltadoAviso = setTimeout(function () {
+      avisoCamaraTrasera.classList.remove("resaltado");
+      temporizadorResaltadoAviso = null;
+    }, 700);
+  }
+
+  /**
+   * Sincroniza la UI y las reglas del protocolo cuando el Receptor usa la cámara trasera:
+   * - Fuerza modo Simplex (sin ACK) porque la pantalla apunta al usuario y el otro
+   *   dispositivo no puede ver el destello ACK.
+   * - Bloquea el interruptor Simplex/ACK y el botón "Probar Flash ACK".
+   * - Muestra el aviso explicativo bajo la cabecera del Receptor.
+   */
+  function sincronizarEstadoCamaraTrasera() {
+    if (botonCambiarCamara) {
+      botonCambiarCamara.setAttribute("aria-pressed", String(camaraTraseraActiva));
+      botonCambiarCamara.disabled = cambiandoCamara;
+      if (etiquetaBotonCamara) {
+        etiquetaBotonCamara.textContent = cambiandoCamara
+          ? "Cambiando cámara..."
+          : camaraTraseraActiva
+          ? "Usar cámara frontal"
+          : "Usar cámara trasera";
+      }
+    }
+
+    if (avisoCamaraTrasera) {
+      avisoCamaraTrasera.hidden = !camaraTraseraActiva;
+    }
+
+    if (camaraTraseraActiva) {
+      if (gestorEmisor.estaTransmitiendo() && !gestorEmisor.modoSimplex) {
+        reiniciarEstadoEmisor(false);
+      }
+
+      checkboxSimplex.checked = true;
+      checkboxSimplex.disabled = true;
+      gestorEmisor.establecerModoSimplex(true);
+      gestorReceptor.establecerModoSimplex(true);
+
+      botonProbarAck.disabled = true;
+      botonProbarAck.title =
+        "No disponible con la cámara trasera porque el otro dispositivo no podrá ver el destello ACK";
+
+      if (etiquetaModoSimplex) {
+        etiquetaModoSimplex.dataset.bloqueadoAck = "true";
+        etiquetaModoSimplex.title =
+          "No se podrá activar el ACK con la cámara trasera porque el otro dispositivo no podrá verlo";
+      }
+    } else {
+      checkboxSimplex.disabled = gestorEmisor.estaTransmitiendo();
+      botonProbarAck.disabled = false;
+      botonProbarAck.removeAttribute("title");
+
+      if (etiquetaModoSimplex) {
+        delete etiquetaModoSimplex.dataset.bloqueadoAck;
+        etiquetaModoSimplex.removeAttribute("title");
+      }
+    }
+
+    actualizarVisibilidadCambioCamara();
+    sincronizarVisibilidadMonitorAck();
   }
 
   /** Muestra la mini-vista previa + barra de brillo ACK siempre que Con ACK esté activo. */
@@ -270,6 +402,9 @@
 
   /** Muestra el contenedor explícito `#flash-ack` (#FFFFFF / #000000) durante 450 ms. */
   function mostrarDestelloAck(duracionMs) {
+    if (camaraTraseraActiva) {
+      return;
+    }
     if (temporizadorAckVisual !== null) {
       clearTimeout(temporizadorAckVisual);
     }
@@ -328,6 +463,120 @@
     return null;
   }
 
+  /** Detiene todas las pistas activas de la cámara actual antes de cambiar de sensor. */
+  function detenerFlujoCamaraActual() {
+    if (flujoWebcam !== null) {
+      const pistas = flujoWebcam.getTracks();
+      for (let i = 0; i < pistas.length; i++) {
+        pistas[i].stop();
+      }
+      flujoWebcam = null;
+    }
+    videoWebcam.srcObject = null;
+    videoEmisorAck.srcObject = null;
+    camaraActiva = false;
+  }
+
+  /**
+   * Solicita el flujo de vídeo correspondiente al sensor elegido ("user" o "environment"),
+   * con alternativas seguras para navegadores móviles iOS/Android.
+   */
+  async function solicitarFlujoCamara(modoObjetivo, idDispositivoAnterior) {
+    if (modoObjetivo === "environment") {
+      try {
+        return await navigator.mediaDevices.getUserMedia({
+          video: {
+            facingMode: { exact: "environment" },
+            width: { ideal: 640 },
+            height: { ideal: 480 }
+          },
+          audio: false
+        });
+      } catch (errorExacto) {
+        if (
+          errorExacto &&
+          (errorExacto.name === "NotAllowedError" || errorExacto.name === "PermissionDeniedError")
+        ) {
+          throw errorExacto;
+        }
+
+        // Alternativa 1: seleccionar explícitamente un videoinput trasero o distinto al actual
+        if (navigator.mediaDevices.enumerateDevices) {
+          const dispositivos = await navigator.mediaDevices.enumerateDevices();
+          const camaras = dispositivos.filter(function (d) {
+            return d.kind === "videoinput";
+          });
+          const candidata =
+            camaras.find(function (d) {
+              return /back|rear|traser|environment/i.test(d.label || "");
+            }) ||
+            camaras.find(function (d) {
+              return idDispositivoAnterior && d.deviceId && d.deviceId !== idDispositivoAnterior;
+            });
+
+          if (candidata && candidata.deviceId) {
+            return await navigator.mediaDevices.getUserMedia({
+              video: {
+                deviceId: { exact: candidata.deviceId },
+                width: { ideal: 640 },
+                height: { ideal: 480 }
+              },
+              audio: false
+            });
+          }
+        }
+
+        // Alternativa 2: petición flexible verificando que realmente sea cámara trasera
+        const flujoFlexible = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: "environment", width: { ideal: 640 }, height: { ideal: 480 } },
+          audio: false
+        });
+        const pista = flujoFlexible.getVideoTracks()[0];
+        const ajustes = pista && pista.getSettings ? pista.getSettings() : {};
+        if (ajustes.facingMode === "user" || (!tieneVariasCamaras && ajustes.facingMode !== "environment")) {
+          flujoFlexible.getTracks().forEach(function (t) {
+            t.stop();
+          });
+          const err = new Error("No se encontró cámara trasera");
+          err.name = "RearCameraNotFoundError";
+          throw err;
+        }
+        return flujoFlexible;
+      }
+    }
+
+    // Modo frontal ("user"): comportamiento estándar compatible con PC y móvil
+    try {
+      const flujoFrontal = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: "user", width: { ideal: 640 }, height: { ideal: 480 } },
+        audio: false
+      });
+      const pista = flujoFrontal.getVideoTracks()[0];
+      const ajustes = pista && pista.getSettings ? pista.getSettings() : {};
+      if (ajustes.facingMode === "environment") {
+        flujoFrontal.getTracks().forEach(function (t) {
+          t.stop();
+        });
+        return await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { exact: "user" }, width: { ideal: 640 }, height: { ideal: 480 } },
+          audio: false
+        });
+      }
+      return flujoFrontal;
+    } catch (errorFrontal) {
+      if (
+        errorFrontal &&
+        (errorFrontal.name === "NotAllowedError" || errorFrontal.name === "PermissionDeniedError")
+      ) {
+        throw errorFrontal;
+      }
+      return await navigator.mediaDevices.getUserMedia({
+        video: { width: { ideal: 640 }, height: { ideal: 480 } },
+        audio: false
+      });
+    }
+  }
+
   /**
    * Enciende la webcam de forma segura y compartida entre el Receptor y el
    * mini-monitor ACK del Emisor.
@@ -335,13 +584,22 @@
    * ENTRADAS:
    * - mostrarErrorEnEmisor (boolean): si es true (al pulsar Enviar con ACK),
    *   muestra cualquier error en rojo directamente en la etiqueta del Emisor.
+   * - modoSolicitado (string, opcional): "user" (frontal) o "environment" (trasera).
+   * - idDispositivoAnterior (string, opcional): deviceId previo para ayudar al cambio.
    *
    * SALIDA:
    * - (Promise<boolean>): true si la cámara está lista; false si falló.
    */
-  async function iniciarCamara(mostrarErrorEnEmisor) {
-    // Si ya está encendida con pistas activas, aseguramos ambos <video> y devolvemos true
-    if (camaraActiva && flujoWebcam !== null && flujoWebcam.active) {
+  async function iniciarCamara(mostrarErrorEnEmisor, modoSolicitado, idDispositivoAnterior) {
+    const modoObjetivo = modoSolicitado || facingModeActual;
+
+    // Si ya está encendida con pistas activas y el mismo sensor, aseguramos ambos <video>
+    if (
+      camaraActiva &&
+      flujoWebcam !== null &&
+      flujoWebcam.active &&
+      modoObjetivo === facingModeActual
+    ) {
       await asegurarReproduccionVideo(videoWebcam);
       await asegurarReproduccionVideo(videoEmisorAck);
       return true;
@@ -363,10 +621,8 @@
 
     promesaInicioCamara = (async function () {
       try {
-        flujoWebcam = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: "user", width: { ideal: 640 }, height: { ideal: 480 } },
-          audio: false
-        });
+        flujoWebcam = await solicitarFlujoCamara(modoObjetivo, idDispositivoAnterior);
+        facingModeActual = modoObjetivo;
 
         await asegurarReproduccionVideo(videoWebcam);
         await asegurarReproduccionVideo(videoEmisorAck);
@@ -382,6 +638,8 @@
         visorCamara.style.aspectRatio = `${ancho} / ${alto}`;
 
         camaraActiva = true;
+        ultimoNombreErrorCamara = "";
+        detectarMultiplesCamaras();
 
         if (!bucleVideoEnMarcha) {
           bucleVideoEnMarcha = true;
@@ -392,12 +650,16 @@
       } catch (error) {
         camaraActiva = false;
         flujoWebcam = null;
+        ultimoNombreErrorCamara = error && error.name ? error.name : "Error";
 
         let mensajeError = "Error: No se pudo activar la webcam";
         if (error && (error.name === "NotAllowedError" || error.name === "PermissionDeniedError")) {
           mensajeError = "Error: Permiso de cámara denegado";
-        } else if (error && error.name === "NotFoundError") {
-          mensajeError = "Error: No se encontró ninguna webcam";
+        } else if (error && (error.name === "NotFoundError" || error.name === "RearCameraNotFoundError")) {
+          mensajeError =
+            modoObjetivo === "environment"
+              ? "Error: No se encontró cámara trasera en este dispositivo"
+              : "Error: No se encontró ninguna webcam";
         }
 
         dibujarAvisoCamara(mensajeError + " (haz clic para reintentar)");
@@ -411,6 +673,90 @@
     })();
 
     return promesaInicioCamara;
+  }
+
+  /**
+   * Alterna entre cámara frontal ("user") y cámara trasera ("environment") en móvil.
+   * Al activar la cámara trasera se desactiva automáticamente el espejo y se bloquea ACK.
+   */
+  async function cambiarCamara(modoObjetivo) {
+    if (cambiandoCamara) {
+      return false;
+    }
+
+    cambiandoCamara = true;
+    sincronizarEstadoCamaraTrasera();
+
+    if (promesaInicioCamara !== null) {
+      await promesaInicioCamara;
+    }
+
+    const modoAnterior = facingModeActual;
+    const teniaCamaraActiva = camaraActiva;
+    const pistaActual = flujoWebcam ? flujoWebcam.getVideoTracks()[0] : null;
+    const idAnterior =
+      pistaActual && pistaActual.getSettings ? pistaActual.getSettings().deviceId : null;
+
+    actualizarEstadoReceptor(
+      "activo",
+      modoObjetivo === "environment"
+        ? "Cambiando a cámara trasera..."
+        : "Cambiando a cámara frontal..."
+    );
+
+    detenerFlujoCamaraActual();
+    const ok = await iniciarCamara(false, modoObjetivo, idAnterior);
+
+    if (ok) {
+      facingModeActual = modoObjetivo;
+      camaraTraseraActiva = modoObjetivo === "environment";
+
+      // Con la cámara trasera mirando directamente al emisor no hace falta espejo
+      if (camaraTraseraActiva && espejoActivo) {
+        espejoActivo = false;
+        visorCamara.classList.remove("espejo");
+        botonEspejo.setAttribute("aria-pressed", "false");
+      }
+
+      cambiandoCamara = false;
+      sincronizarEstadoCamaraTrasera();
+
+      if (camaraTraseraActiva) {
+        actualizarEstadoReceptor("alerta", "Cámara trasera activa (solo Simplex, sin ACK)");
+      } else {
+        actualizarEstadoReceptor(
+          "reposo",
+          checkboxSimplex.checked
+            ? "Esperando Preámbulo (Simplex)..."
+            : "Esperando Preámbulo (Con ACK)..."
+        );
+      }
+      return true;
+    }
+
+    // Si falló el cambio, recuperamos el estado anterior sin re-pedir permiso si fue denegado
+    const permisoDenegado =
+      ultimoNombreErrorCamara === "NotAllowedError" ||
+      ultimoNombreErrorCamara === "PermissionDeniedError";
+
+    facingModeActual = modoAnterior;
+    camaraTraseraActiva = modoAnterior === "environment";
+    cambiandoCamara = false;
+
+    if (!permisoDenegado && teniaCamaraActiva) {
+      await iniciarCamara(false, modoAnterior);
+    }
+
+    sincronizarEstadoCamaraTrasera();
+    actualizarEstadoReceptor(
+      "error",
+      permisoDenegado
+        ? "Error: Permiso de cámara denegado"
+        : modoObjetivo === "environment"
+        ? "No se detectó cámara trasera en este dispositivo"
+        : "No se pudo volver a la cámara frontal"
+    );
+    return false;
   }
 
   /** Bucle continuo (~30-60 FPS) de muestreo de brillo ACK y decodificación de matriz 4x4. */
@@ -733,7 +1079,7 @@
       return;
     }
 
-    const modoConAck = !checkboxSimplex.checked;
+    const modoConAck = !checkboxSimplex.checked && !camaraTraseraActiva;
     gestorEmisor.establecerModoSimplex(!modoConAck);
     gestorReceptor.establecerModoSimplex(!modoConAck);
 
@@ -791,6 +1137,12 @@
 
   // Interruptor Simplex / Con ACK: al activar Con ACK encendemos la cámara y el mini-monitor
   checkboxSimplex.addEventListener("change", function () {
+    if (camaraTraseraActiva) {
+      checkboxSimplex.checked = true;
+      resaltarAvisoCamaraTrasera();
+      return;
+    }
+
     const esSimplex = checkboxSimplex.checked;
     gestorEmisor.establecerModoSimplex(esSimplex);
     gestorReceptor.establecerModoSimplex(esSimplex);
@@ -812,6 +1164,28 @@
     }
   });
 
+  if (etiquetaModoSimplex) {
+    etiquetaModoSimplex.addEventListener("click", function (evento) {
+      if (camaraTraseraActiva) {
+        evento.preventDefault();
+        resaltarAvisoCamaraTrasera();
+      }
+    });
+  }
+
+  // Botón móvil para alternar entre cámara frontal (selfie) y cámara trasera
+  if (botonCambiarCamara) {
+    botonCambiarCamara.addEventListener("click", function () {
+      const siguienteModo = camaraTraseraActiva ? "user" : "environment";
+      cambiarCamara(siguienteModo);
+    });
+  }
+
+  window.addEventListener("resize", actualizarVisibilidadCambioCamara);
+  if (navigator.mediaDevices && typeof navigator.mediaDevices.addEventListener === "function") {
+    navigator.mediaDevices.addEventListener("devicechange", detectarMultiplesCamaras);
+  }
+
   // Controles del Receptor
   botonEspejo.addEventListener("click", function () {
     espejoActivo = !espejoActivo;
@@ -821,6 +1195,10 @@
 
   // Botón manual "Probar Flash ACK": dispara el flash blanco de 450 ms sin transmitir
   botonProbarAck.addEventListener("click", function () {
+    if (camaraTraseraActiva) {
+      resaltarAvisoCamaraTrasera();
+      return;
+    }
     actualizarEstadoReceptor("ack", "Probando Flash ACK (450 ms)...");
     mostrarDestelloAck(CapaEnlace.DURACION_ACK_MS);
   });
@@ -856,7 +1234,8 @@
 
   inicializarMatriz();
   actualizarTamanoMatriz();
-  sincronizarVisibilidadMonitorAck();
+  sincronizarEstadoCamaraTrasera();
+  detectarMultiplesCamaras();
   cargarHistorialPruebas();
   actualizarEstadoReceptor(
     "reposo",
